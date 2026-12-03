@@ -68,13 +68,14 @@ class IPhoneCastViewer:
         self.base_dir = Path(__file__).resolve().parent.parent
         self.photos_dir = self.base_dir / "photos"
         self.receiver = IPhoneCastReceiver(port=DEFAULT_PORT, config=PRESETS[self.preset_var.get()])
+        self.bridge_ai = BridgeAIRunner(frame_provider=self.get_rotated_frame)
         self.remote = PCRemoteServer(
             port=CTRL_DEFAULT_PORT,
             presets_path=self.base_dir / "macros.json",
             photos_dir=self.photos_dir,
             on_photo_received=self._on_photo_received,
+            can_use_ble=lambda: not self.bridge_ai.is_running,
         )
-        self.bridge_ai = BridgeAIRunner(frame_provider=self.get_rotated_frame)
         self._build_ui()
 
         if auto_start:

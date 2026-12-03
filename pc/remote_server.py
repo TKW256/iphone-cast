@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -32,6 +33,10 @@ from PIL import ImageGrab
 from zeroconf import ServiceInfo, Zeroconf
 
 from receiver_core import get_local_ipv4_addresses
+
+BRIDGE_AI_DIR = Path(r"C:\Users\user\Desktop\bridge-rl-ai")
+if str(BRIDGE_AI_DIR) not in sys.path:
+    sys.path.insert(0, str(BRIDGE_AI_DIR))
 
 CTRL_SERVICE_TYPE = "_iphonecast-ctrl._tcp.local."
 CTRL_DEFAULT_PORT = 55889
@@ -83,49 +88,58 @@ VK_MAP: dict[str, int] = {
 
 DEFAULT_PRESETS: list[dict[str, Any]] = [
     {
-        "id": "rapid-left",
-        "name": "⚡ 高速左クリック連打",
+        "id": "iphone-rapid-tap",
+        "name": "📱 高速タップ連打",
+        "target": "iphone",
         "type": "rapid",
         "mode": "cursor",
         "nx": 0.5,
         "ny": 0.5,
         "action": "left",
+        "hold_ms": 30,
         "interval_ms": 50,
+        "delay_sec": 3,
         "count": 0,
     },
     {
-        "id": "slide-vertical",
-        "name": "👆 縦スライド繰り返し",
+        "id": "iphone-swipe-up",
+        "name": "📱 上スワイプ繰り返し",
+        "target": "iphone",
         "type": "slide",
         "nx1": 0.5,
         "ny1": 0.72,
         "nx2": 0.5,
         "ny2": 0.28,
-        "duration_ms": 280,
-        "interval_ms": 800,
+        "duration_ms": 260,
+        "interval_ms": 2500,
         "round_trip": False,
+        "delay_sec": 3,
         "count": 0,
     },
     {
-        "id": "slide-roundtrip",
-        "name": "↔️ 左右往復スライド",
+        "id": "iphone-slide-roundtrip",
+        "name": "📱 左右往復スライド",
+        "target": "iphone",
         "type": "slide",
-        "nx1": 0.30,
+        "nx1": 0.25,
         "ny1": 0.50,
-        "nx2": 0.70,
+        "nx2": 0.75,
         "ny2": 0.50,
-        "duration_ms": 350,
+        "duration_ms": 300,
         "interval_ms": 200,
         "round_trip": True,
+        "delay_sec": 3,
         "count": 0,
     },
     {
-        "id": "auto-scroll-down",
-        "name": "📜 ゆっくり自動スクロール",
+        "id": "iphone-auto-scroll",
+        "name": "📱 自動スクロール (下)",
+        "target": "iphone",
         "type": "scroll",
         "direction": "down",
-        "amount": 2,
-        "interval_ms": 400,
+        "amount": 3,
+        "interval_ms": 450,
+        "delay_sec": 3,
         "count": 0,
     },
 ]
@@ -302,17 +316,19 @@ class WinInput:
 
 
 class MacroRunner:
-    """Runs rapid-click, slide/drag, scroll, or multi-step macros safely on Windows."""
+    """Runs rapid-tap, long-press, swipe/slide, and scroll macros on iPhone (BLE) or Windows PC."""
 
     def __init__(
         self,
         win_input: WinInput,
         presets_path: Path,
         on_state_change: Optional[Callable[[], None]] = None,
+        can_use_ble: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.inp = win_input
         self.presets_path = presets_path
         self.on_state_change = on_state_change
+        self.can_use_ble = can_use_ble
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -320,6 +336,7 @@ class MacroRunner:
         self.running = False
         self.active_name = ""
         self.cycle_count = 0
+        self.last_error = ""
         self.presets: list[dict[str, Any]] = self._load_presets()
 
     def _load_presets(self) -> list[dict[str, Any]]:
@@ -385,6 +402,136 @@ class MacroRunner:
         return nx <= 0.002 and ny <= 0.002
 
     def _run_worker(self, cfg: dict[str, Any]) -> None:
+        target = str(cfg.get("target", "iphone"))
+        if target == "iphone":
+            self._run_iphone_ble_worker(cfg)
+            return
+        self._run_pc_worker(cfg)
+
+    def _run_iphone_ble_worker(self, cfg: dict[str, Any]) -> None:
+        mtype = str(cfg.get("type", "rapid"))
+        base_name = str(cfg.get("name") or "スマホマクロ")
+        max_count = max(0, int(cfg.get("count", 0)))
+        delay_sec = max(0, min(15, int(cfg.get("delay_sec", 3))))
+        done = 0
+        ble = None
+        try:
+            if self.can_use_ble is not None and not self.can_use_ble():
+                self.last_error = "橋AIがBluetoothを使用中です。先に橋AIを停止してください。"
+                self.active_name = self.last_error
+                if self.on_state_change:
+                    self.on_state_change()
+                return
+
+            self.last_error = ""
+            from ble_mouse import BleMouse
+
+            self.active_name = f"Bluetooth準備中 ({base_name})"
+            if self.on_state_change:
+                self.on_state_change()
+
+            ble = BleMouse()
+            ble.start(wait_for_iphone_sec=2.0)
+
+            # Wait for paired iPhone BLE mouse subscription if not connected yet
+            if ble.subscribers == 0:
+                self.active_name = "Bluetooth接続待ち（AssistiveTouch確認）"
+                if self.on_state_change:
+                    self.on_state_change()
+                wait_until = time.perf_counter() + 12.0
+                while not self._stop_event.is_set() and ble.subscribers == 0 and time.perf_counter() < wait_until:
+                    time.sleep(0.2)
+                if self._stop_event.is_set():
+                    return
+                if ble.subscribers == 0:
+                    self.last_error = "iPhoneとBluetooth接続できませんでした"
+                    return
+
+            # Countdown before starting so user can switch to target iPhone app/game!
+            for rem in range(delay_sec, 0, -1):
+                if self._stop_event.is_set():
+                    return
+                self.active_name = f"{rem}秒後に開始: {base_name}"
+                if self.on_state_change:
+                    self.on_state_change()
+                if not self._sleep(1000):
+                    return
+
+            self.active_name = f"📱 {base_name}"
+            if self.on_state_change:
+                self.on_state_change()
+
+            while not self._stop_event.is_set():
+                if mtype == "rapid":
+                    hold_ms = max(22, min(5000, int(cfg.get("hold_ms", 30))))
+                    interval_ms = max(25, int(cfg.get("interval_ms", 50)))
+                    ble.long_press(hold_ms / 1000.0)
+                    done += 1
+                    self.cycle_count = done
+                    if max_count > 0 and done >= max_count:
+                        break
+                    if not self._sleep(interval_ms):
+                        break
+
+                elif mtype == "slide":
+                    nx1 = float(cfg.get("nx1", 0.5))
+                    ny1 = float(cfg.get("ny1", 0.72))
+                    nx2 = float(cfg.get("nx2", 0.5))
+                    ny2 = float(cfg.get("ny2", 0.28))
+                    dur = max(100, int(cfg.get("duration_ms", 260)))
+                    interval_ms = max(60, int(cfg.get("interval_ms", 1000)))
+                    round_trip = bool(cfg.get("round_trip", False))
+
+                    # Map normalized delta (-1..1) to BLE HID relative units (~360 units spans screen)
+                    dx = int(round((nx2 - nx1) * 360.0))
+                    dy = int(round((ny2 - ny1) * 360.0))
+
+                    if round_trip:
+                        ble.drag_relative(dx, dy, duration_ms=dur, stop_event=self._stop_event, return_to_start=False)
+                        if self._stop_event.is_set():
+                            break
+                        if not self._sleep(80):
+                            break
+                        ble.drag_relative(-dx, -dy, duration_ms=dur, stop_event=self._stop_event, return_to_start=False)
+                    else:
+                        ble.drag_relative(dx, dy, duration_ms=dur, stop_event=self._stop_event, return_to_start=True)
+
+                    done += 1
+                    self.cycle_count = done
+                    if max_count > 0 and done >= max_count:
+                        break
+                    if not self._sleep(interval_ms):
+                        break
+
+                elif mtype == "scroll":
+                    direction = str(cfg.get("direction", "down"))
+                    amount = max(1, min(20, int(cfg.get("amount", 3))))
+                    interval_ms = max(40, int(cfg.get("interval_ms", 450)))
+                    wheel = -amount if direction == "down" else amount
+                    ble.scroll(wheel)
+                    done += 1
+                    self.cycle_count = done
+                    if max_count > 0 and done >= max_count:
+                        break
+                    if not self._sleep(interval_ms):
+                        break
+                else:
+                    break
+        except Exception as exc:
+            self.last_error = str(exc)
+        finally:
+            if ble is not None:
+                try:
+                    ble.stop()
+                except Exception:
+                    pass
+            with self._lock:
+                self.running = False
+                self.active_name = ""
+            if self.on_state_change:
+                self.on_state_change()
+
+    def _run_pc_worker(self, cfg: dict[str, Any]) -> None:
         mtype = str(cfg.get("type", "rapid"))
         max_count = max(0, int(cfg.get("count", 0)))
         done = 0
@@ -517,6 +664,7 @@ class PCRemoteServer:
         photos_dir: Optional[Path] = None,
         on_photo_received: Optional[Callable[[Path], None]] = None,
         capture_fn: Optional[Callable[[], Optional[np.ndarray]]] = None,
+        can_use_ble: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.port = port
         self.host_name = socket.gethostname()
@@ -529,6 +677,7 @@ class PCRemoteServer:
             self.inp,
             presets_path or (Path(__file__).resolve().parent.parent / "macros.json"),
             on_state_change=self._push_status_async,
+            can_use_ble=can_use_ble,
         )
 
         self._stop_event = threading.Event()
@@ -602,6 +751,7 @@ class PCRemoteServer:
             "screen_h": self.inp.screen_h,
             "macro_running": self.macro.running,
             "active_macro": self.macro.active_name,
+            "macro_error": self.macro.last_error,
             "cycle_count": self.macro.cycle_count,
             "cursor_nx": round(nx, 4),
             "cursor_ny": round(ny, 4),

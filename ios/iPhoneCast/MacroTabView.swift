@@ -4,10 +4,23 @@ import UIKit
 struct MacroTabView: View {
     @ObservedObject var remote: PCRemoteClient
 
-    @State private var selectedId: String = "rapid-left"
-    @State private var draft = MacroPreset(id: "rapid-left", name: "⚡ 高速左クリック連打", type: "rapid")
+    @State private var selectedId: String = "iphone-rapid-tap"
+    @State private var draft = MacroPreset(
+        id: "iphone-rapid-tap",
+        name: "📱 高速タップ連打",
+        target: "iphone",
+        type: "rapid",
+        holdMs: 30,
+        intervalMs: 50,
+        delaySec: 3,
+        count: 0
+    )
     @State private var settingSlideEnd: Bool = false
     @State private var notice: String = ""
+
+    private var isPhoneTarget: Bool {
+        draft.target != "pc"
+    }
 
     private func loadSelected() {
         if let found = remote.presets.first(where: { $0.id == selectedId }) {
@@ -27,17 +40,18 @@ struct MacroTabView: View {
         }
         selectedId = draft.id
         remote.savePresets(list)
-        showNotice("プリセットをPCに保存しました")
+        showNotice("プリセットを保存しました")
     }
 
     private func createNewPreset() {
         let newP = MacroPreset(
             id: UUID().uuidString,
-            name: "カスタムマクロ \(remote.presets.count + 1)",
+            name: "📱 マクロ \(remote.presets.count + 1)",
+            target: "iphone",
             type: "rapid",
-            mode: "cursor",
-            action: "left",
-            intervalMs: 80,
+            holdMs: 30,
+            intervalMs: 60,
+            delaySec: 3,
             count: 0
         )
         var list = remote.presets
@@ -45,7 +59,7 @@ struct MacroTabView: View {
         selectedId = newP.id
         draft = newP
         remote.savePresets(list)
-        showNotice("新しいマクロを追加しました")
+        showNotice("新しいスマホマクロを追加しました")
     }
 
     private func deleteSelected() {
@@ -61,37 +75,38 @@ struct MacroTabView: View {
 
     private func showNotice(_ msg: String) {
         notice = msg
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
             if notice == msg { notice = "" }
         }
     }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
-                // Header + Running Banner
+            VStack(spacing: 13) {
+                // Header
                 HStack {
-                    Text("⚡ PCマクロ制御")
+                    Text(isPhoneTarget ? "⚡ スマホ用マクロ (Bluetooth)" : "⚡ PC用マクロ")
                         .font(.title3.weight(.bold))
                         .foregroundColor(.white)
                     Spacer()
                     Circle()
                         .fill(remote.isConnected ? Color.green : Color.orange)
                         .frame(width: 9, height: 9)
-                    Text(remote.isConnected ? "接続OK" : "未接続")
+                    Text(remote.isConnected ? "PC連携OK" : "PC未接続")
                         .font(.caption)
                         .foregroundColor(.gray)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
 
+                // Active Macro / Error Banner
                 if remote.macroRunning {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("🔥 実行中: \(remote.activeMacroName)")
+                            Text("🔥 \(remote.activeMacroName)")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(.white)
-                            Text("完了回数: \(remote.cycleCount)回（PC左上隅でも緊急停止）")
+                            Text("実行回数: \(remote.cycleCount)回（PC画面の赤ボタンでも停止可能）")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.85))
                         }
@@ -100,7 +115,7 @@ struct MacroTabView: View {
                             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                             remote.stopMacro()
                         }) {
-                            Text("⏹ 緊急停止")
+                            Text("⏹ 停止")
                                 .font(.subheadline.weight(.bold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
@@ -113,17 +128,26 @@ struct MacroTabView: View {
                     .background(Color.red.opacity(0.88))
                     .cornerRadius(14)
                     .padding(.horizontal, 16)
+                } else if !remote.macroError.isEmpty {
+                    Text("⚠️ \(remote.macroError)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.orange.opacity(0.14))
+                        .cornerRadius(10)
+                        .padding(.horizontal, 16)
                 }
 
                 // Preset Selector Row
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("プリセット切替")
+                        Text("プリセット")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.gray)
                         Spacer()
                         Button(action: createNewPreset) {
-                            Label("新規", systemImage: "plus.circle.fill")
+                            Label("新規作成", systemImage: "plus.circle.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.blue)
                         }
@@ -152,7 +176,7 @@ struct MacroTabView: View {
                 }
 
                 // Editor Card
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 13) {
                     HStack {
                         TextField("マクロ名", text: $draft.name)
                             .textFieldStyle(.plain)
@@ -173,9 +197,22 @@ struct MacroTabView: View {
                         }
                     }
 
+                    // Target Toggle (iPhone default vs PC)
+                    Picker("対象", selection: $draft.target) {
+                        Text("📱 iPhone (Bluetooth)").tag("iphone")
+                        Text("🖥 Windows PC").tag("pc")
+                    }
+                    .pickerStyle(.segmented)
+
+                    if isPhoneTarget {
+                        Text("※「実行スタート」後、カウントダウン中に動かしたいゲームやアプリを開いて丸カーソルを合わせておくと自動操作が始まります（AssistiveTouch ON・橋AIは停止）")
+                            .font(.caption2)
+                            .foregroundColor(.gray)
+                    }
+
                     // Type Picker
                     Picker("種類", selection: $draft.type) {
-                        Text("⚡ 連打").tag("rapid")
+                        Text("⚡ 連打/長押し").tag("rapid")
                         Text("👆 スライド").tag("slide")
                         Text("📜 スクロール").tag("scroll")
                     }
@@ -187,6 +224,34 @@ struct MacroTabView: View {
                         slideEditor
                     } else {
                         scrollEditor
+                    }
+
+                    // Countdown before start (crucial for switching to target iPhone app!)
+                    if isPhoneTarget {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("開始前の待機カウントダウン")
+                                    .font(.caption)
+                                    .foregroundColor(.gray)
+                                Spacer()
+                                Text(draft.delaySec == 0 ? "すぐ開始" : "\(draft.delaySec) 秒後に開始")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.cyan)
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([0, 3, 5, 10], id: \.self) { sec in
+                                    Button(action: { draft.delaySec = sec }) {
+                                        Text(sec == 0 ? "0秒" : "\(sec)秒")
+                                            .font(.caption2.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background(draft.delaySec == sec ? Color.cyan.opacity(0.8) : Color.white.opacity(0.08))
+                                            .foregroundColor(draft.delaySec == sec ? .black : .white)
+                                            .cornerRadius(8)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Count Selector
@@ -215,7 +280,7 @@ struct MacroTabView: View {
                         }
                     }
 
-                    // Action Buttons
+                    // Start / Stop + Save Buttons
                     HStack(spacing: 10) {
                         Button(action: {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -267,13 +332,54 @@ struct MacroTabView: View {
         .onAppear { loadSelected() }
     }
 
-    // MARK: - Rapid Click Editor
+    // MARK: - Rapid Tap / Long-Press Editor
     private var rapidEditor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("動作")
-                    .font(.caption)
-                    .foregroundColor(.gray)
+            if isPhoneTarget {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("1回の押し時間（長押し対応）")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                        Spacer()
+                        Text(draft.holdMs <= 45 ? "\(draft.holdMs) ms（タップ）" : "\(draft.holdMs) ms（長押し）")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(draft.holdMs) },
+                            set: { draft.holdMs = Int($0) }
+                        ),
+                        in: 25...1500,
+                        step: 5
+                    )
+                    .tint(.cyan)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    let cycle = max(45, draft.holdMs + draft.intervalMs)
+                    let cps = 1000.0 / Double(cycle)
+                    HStack {
+                        Text("次のタップまでの間隔")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                        Spacer()
+                        Text(String(format: "%d ms（約 %.1f 回/秒）", draft.intervalMs, cps))
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(draft.intervalMs) },
+                            set: { draft.intervalMs = Int($0) }
+                        ),
+                        in: 25...2000,
+                        step: 5
+                    )
+                    .tint(.blue)
+                }
+            } else {
                 Picker("動作", selection: $draft.action) {
                     Text("左クリック").tag("left")
                     Text("右クリック").tag("right")
@@ -281,27 +387,21 @@ struct MacroTabView: View {
                     Text("Enter").tag("enter")
                 }
                 .pickerStyle(.segmented)
-            }
 
-            if draft.action == "left" || draft.action == "right" {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("クリック位置")
-                        .font(.caption)
-                        .foregroundColor(.gray)
+                if draft.action == "left" || draft.action == "right" {
                     Picker("位置", selection: $draft.mode) {
-                        Text("現在のカーソル位置").tag("cursor")
+                        Text("現在カーソル").tag("cursor")
                         Text("指定座標").tag("point")
                     }
                     .pickerStyle(.segmented)
-                }
 
-                if draft.mode == "point" {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(String(format: "座標: X %.0f%% / Y %.0f%%", draft.nx * 100, draft.ny * 100))
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.green)
+                    if draft.mode == "point" {
                         HStack(spacing: 8) {
-                            Button("🎯 PC操作の選択座標") {
+                            Text(String(format: "(%.0f%%, %.0f%%)", draft.nx * 100, draft.ny * 100))
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.green)
+                            Spacer()
+                            Button("🎯 PC操作の座標") {
                                 draft.nx = remote.pickedNX
                                 draft.ny = remote.pickedNY
                             }
@@ -311,55 +411,49 @@ struct MacroTabView: View {
                             .background(Color.blue.opacity(0.35))
                             .foregroundColor(.white)
                             .cornerRadius(8)
-
-                            Button("📍 PC現在カーソル") {
-                                remote.requestCursor()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                    draft.nx = remote.cursorNX
-                                    draft.ny = remote.cursorNY
-                                }
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.1))
-                            .foregroundColor(.white)
-                            .cornerRadius(8)
                         }
                     }
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 4) {
-                let cps = 1000.0 / Double(max(10, draft.intervalMs))
-                HStack {
-                    Text("連打間隔")
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                    Spacer()
-                    Text(String(format: "%d ms（約 %.1f 回/秒）", draft.intervalMs, cps))
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
+                VStack(alignment: .leading, spacing: 4) {
+                    let cps = 1000.0 / Double(max(15, draft.intervalMs))
+                    HStack {
+                        Text("連打間隔")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                        Spacer()
+                        Text(String(format: "%d ms（約 %.1f 回/秒）", draft.intervalMs, cps))
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.white)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(draft.intervalMs) },
+                            set: { draft.intervalMs = Int($0) }
+                        ),
+                        in: 15...1000,
+                        step: 5
+                    )
+                    .tint(.blue)
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(draft.intervalMs) },
-                        set: { draft.intervalMs = Int($0) }
-                    ),
-                    in: 15...1000,
-                    step: 5
-                )
-                .tint(.blue)
             }
         }
     }
 
-    // MARK: - Slide Editor
+    // MARK: - Slide / Swipe Editor
     private var slideEditor: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
+            // Quick direction presets
+            HStack(spacing: 6) {
+                dirBtn("↑ 上へ") { draft.nx1 = 0.5; draft.ny1 = 0.75; draft.nx2 = 0.5; draft.ny2 = 0.25 }
+                dirBtn("↓ 下へ") { draft.nx1 = 0.5; draft.ny1 = 0.25; draft.nx2 = 0.5; draft.ny2 = 0.75 }
+                dirBtn("← 左へ") { draft.nx1 = 0.75; draft.ny1 = 0.5; draft.nx2 = 0.25; draft.ny2 = 0.5 }
+                dirBtn("→ 右へ") { draft.nx1 = 0.25; draft.ny1 = 0.5; draft.nx2 = 0.75; draft.ny2 = 0.5 }
+            }
+
             HStack {
-                Text("スライド経路（タップして始点/終点を設定）")
-                    .font(.caption)
+                Text("スワイプ方向＆距離（A→Bをタップ調整）")
+                    .font(.caption2)
                     .foregroundColor(.gray)
                 Spacer()
                 Picker("", selection: $settingSlideEnd) {
@@ -367,13 +461,12 @@ struct MacroTabView: View {
                     Text("終点 B").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 140)
+                .frame(width: 135)
             }
 
-            // Visual interactive mini PC canvas for A -> B slide
             GeometryReader { geo in
                 ZStack {
-                    if let img = remote.screenImage {
+                    if !isPhoneTarget, let img = remote.screenImage {
                         Image(uiImage: img)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
@@ -381,7 +474,7 @@ struct MacroTabView: View {
                             .clipped()
                             .opacity(0.45)
                     } else {
-                        Color.black.opacity(0.6)
+                        Color.black.opacity(0.55)
                     }
 
                     let p1 = CGPoint(x: CGFloat(draft.nx1) * geo.size.width, y: CGFloat(draft.ny1) * geo.size.height)
@@ -393,10 +486,10 @@ struct MacroTabView: View {
                     }
                     .stroke(Color.cyan, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
 
-                    Circle().fill(Color.green).frame(width: 16, height: 16).position(p1)
+                    Circle().fill(Color.green).frame(width: 18, height: 18).position(p1)
                     Text("A").font(.system(size: 10, weight: .bold)).foregroundColor(.black).position(p1)
 
-                    Circle().fill(Color.orange).frame(width: 16, height: 16).position(p2)
+                    Circle().fill(Color.orange).frame(width: 18, height: 18).position(p2)
                     Text("B").font(.system(size: 10, weight: .bold)).foregroundColor(.black).position(p2)
 
                     Color.clear
@@ -404,8 +497,8 @@ struct MacroTabView: View {
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { val in
-                                    let nx = max(0.02, min(0.98, Double(val.location.x / max(1, geo.size.width))))
-                                    let ny = max(0.02, min(0.98, Double(val.location.y / max(1, geo.size.height))))
+                                    let nx = max(0.05, min(0.95, Double(val.location.x / max(1, geo.size.width))))
+                                    let ny = max(0.05, min(0.95, Double(val.location.y / max(1, geo.size.height))))
                                     if settingSlideEnd {
                                         draft.nx2 = nx
                                         draft.ny2 = ny
@@ -419,7 +512,7 @@ struct MacroTabView: View {
                 .cornerRadius(10)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.2), lineWidth: 1))
             }
-            .frame(height: 150)
+            .frame(height: 145)
 
             Toggle("往復スライド（A → B → A）", isOn: $draft.roundTrip)
                 .font(.caption)
@@ -441,7 +534,7 @@ struct MacroTabView: View {
                         get: { Double(draft.durationMs) },
                         set: { draft.durationMs = Int($0) }
                     ),
-                    in: 60...1500,
+                    in: 100...1500,
                     step: 20
                 )
                 .tint(.cyan)
@@ -462,11 +555,23 @@ struct MacroTabView: View {
                         get: { Double(draft.intervalMs) },
                         set: { draft.intervalMs = Int($0) }
                     ),
-                    in: 50...3000,
+                    in: 60...5000,
                     step: 50
                 )
                 .tint(.blue)
             }
+        }
+    }
+
+    private func dirBtn(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.1))
+                .foregroundColor(.white)
+                .cornerRadius(8)
         }
     }
 
@@ -515,7 +620,7 @@ struct MacroTabView: View {
                         get: { Double(draft.intervalMs) },
                         set: { draft.intervalMs = Int($0) }
                     ),
-                    in: 50...2000,
+                    in: 50...3000,
                     step: 50
                 )
                 .tint(.blue)

@@ -5,36 +5,41 @@ import UIKit
 struct MacroPreset: Identifiable, Equatable {
     var id: String
     var name: String
+    var target: String = "iphone" // "iphone" (BLE) or "pc"
     var type: String // "rapid", "slide", "scroll"
 
-    // Rapid click options
-    var mode: String = "cursor" // "cursor" or "point"
+    // Rapid tap/click options
+    var mode: String = "cursor" // "cursor" or "point" (PC)
     var nx: Double = 0.5
     var ny: Double = 0.5
     var action: String = "left" // "left", "right", "space", "enter"
+    var holdMs: Int = 30 // press duration for iPhone tap/long-press
 
     // Slide options
     var nx1: Double = 0.5
     var ny1: Double = 0.72
     var nx2: Double = 0.5
     var ny2: Double = 0.28
-    var durationMs: Int = 280
+    var durationMs: Int = 260
     var roundTrip: Bool = false
 
     // Scroll options
     var direction: String = "down" // "down", "up"
-    var amount: Int = 2
+    var amount: Int = 3
 
     // Common timing
     var intervalMs: Int = 50
+    var delaySec: Int = 3 // countdown before start on iPhone
     var count: Int = 0 // 0 = infinite
 
     func toDict() -> [String: Any] {
         var d: [String: Any] = [
             "id": id,
             "name": name,
+            "target": target,
             "type": type,
             "interval_ms": intervalMs,
+            "delay_sec": delaySec,
             "count": count,
         ]
         switch type {
@@ -43,6 +48,7 @@ struct MacroPreset: Identifiable, Equatable {
             d["nx"] = nx
             d["ny"] = ny
             d["action"] = action
+            d["hold_ms"] = holdMs
         case "slide":
             d["nx1"] = nx1
             d["ny1"] = ny1
@@ -63,12 +69,14 @@ struct MacroPreset: Identifiable, Equatable {
         var p = MacroPreset(
             id: (d["id"] as? String) ?? UUID().uuidString,
             name: (d["name"] as? String) ?? "マクロ",
+            target: (d["target"] as? String) ?? "iphone",
             type: (d["type"] as? String) ?? "rapid"
         )
         if let v = d["mode"] as? String { p.mode = v }
         if let v = d["nx"] as? Double { p.nx = v }
         if let v = d["ny"] as? Double { p.ny = v }
         if let v = d["action"] as? String { p.action = v }
+        if let v = d["hold_ms"] as? Int { p.holdMs = v }
         if let v = d["nx1"] as? Double { p.nx1 = v }
         if let v = d["ny1"] as? Double { p.ny1 = v }
         if let v = d["nx2"] as? Double { p.nx2 = v }
@@ -78,6 +86,7 @@ struct MacroPreset: Identifiable, Equatable {
         if let v = d["direction"] as? String { p.direction = v }
         if let v = d["amount"] as? Int { p.amount = v }
         if let v = d["interval_ms"] as? Int { p.intervalMs = v }
+        if let v = d["delay_sec"] as? Int { p.delaySec = v }
         if let v = d["count"] as? Int { p.count = v }
         return p
     }
@@ -104,6 +113,7 @@ final class PCRemoteClient: ObservableObject {
     @Published var screenHeight: Int = 1080
     @Published var macroRunning: Bool = false
     @Published var activeMacroName: String = ""
+    @Published var macroError: String = ""
     @Published var cycleCount: Int = 0
     @Published var cursorNX: Double = 0.5
     @Published var cursorNY: Double = 0.5
@@ -111,10 +121,10 @@ final class PCRemoteClient: ObservableObject {
     @Published var pickedNY: Double = 0.5
     @Published var lastPhotoSaved: String = ""
     @Published var presets: [MacroPreset] = [
-        MacroPreset(id: "rapid-left", name: "⚡ 高速左クリック連打", type: "rapid", mode: "cursor", action: "left", intervalMs: 50, count: 0),
-        MacroPreset(id: "slide-vertical", name: "👆 縦スライド繰り返し", type: "slide", nx1: 0.5, ny1: 0.72, nx2: 0.5, ny2: 0.28, durationMs: 280, roundTrip: false, intervalMs: 800, count: 0),
-        MacroPreset(id: "slide-roundtrip", name: "↔️ 左右往復スライド", type: "slide", nx1: 0.30, ny1: 0.50, nx2: 0.70, ny2: 0.50, durationMs: 350, roundTrip: true, intervalMs: 200, count: 0),
-        MacroPreset(id: "auto-scroll-down", name: "📜 ゆっくり自動スクロール", type: "scroll", direction: "down", amount: 2, intervalMs: 400, count: 0),
+        MacroPreset(id: "iphone-rapid-tap", name: "📱 高速タップ連打", target: "iphone", type: "rapid", holdMs: 30, intervalMs: 50, delaySec: 3, count: 0),
+        MacroPreset(id: "iphone-swipe-up", name: "📱 上スワイプ繰り返し", target: "iphone", type: "slide", nx1: 0.5, ny1: 0.72, nx2: 0.5, ny2: 0.28, durationMs: 260, roundTrip: false, intervalMs: 2500, delaySec: 3, count: 0),
+        MacroPreset(id: "iphone-slide-roundtrip", name: "📱 左右往復スライド", target: "iphone", type: "slide", nx1: 0.25, ny1: 0.50, nx2: 0.75, ny2: 0.50, durationMs: 300, roundTrip: true, intervalMs: 200, delaySec: 3, count: 0),
+        MacroPreset(id: "iphone-auto-scroll", name: "📱 自動スクロール (下)", target: "iphone", type: "scroll", direction: "down", amount: 3, intervalMs: 450, delaySec: 3, count: 0),
     ]
 
     private let queue = DispatchQueue(label: "iphonecast.ctrl.queue", qos: .userInteractive)
@@ -488,6 +498,7 @@ final class PCRemoteClient: ObservableObject {
             if let h = obj["screen_h"] as? Int { self.screenHeight = h }
             if let r = obj["macro_running"] as? Bool { self.macroRunning = r }
             if let n = obj["active_macro"] as? String { self.activeMacroName = n }
+            if let e = obj["macro_error"] as? String { self.macroError = e }
             if let c = obj["cycle_count"] as? Int { self.cycleCount = c }
             if let cx = obj["cursor_nx"] as? Double { self.cursorNX = cx }
             if let cy = obj["cursor_ny"] as? Double { self.cursorNY = cy }
