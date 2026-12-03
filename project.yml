@@ -1,0 +1,51 @@
+name: iPhoneCast
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  iPhoneCast:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios/iPhoneCast
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.iphonecast
+        PRODUCT_NAME: iPhoneCast
+        INFOPLIST_FILE: ios/iPhoneCast/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: BroadcastUpload
+        embed: true
+
+  BroadcastUpload:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ios/BroadcastUpload
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.iphonecast.BroadcastUpload
+        PRODUCT_NAME: BroadcastUpload
+        INFOPLIST_FILE: ios/BroadcastUpload/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+schemes:
+  iPhoneCast:
+    build:
+      targets:
+        iPhoneCast: all
+        BroadcastUpload: all

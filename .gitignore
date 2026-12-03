@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+screenshots/
+build/
+dist/
+*.ipa
+*.xcodeproj/
+.DS_Store
