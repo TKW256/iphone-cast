@@ -1,0 +1,48 @@
+name: Build iPhoneCast IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app & BroadcastUpload extension
+        run: |
+          xcodebuild \
+            -project iPhoneCast.xcodeproj \
+            -scheme iPhoneCast \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      - name: Package IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/iPhoneCast.app dist/Payload/
+          echo "=== Verify embedded ReplayKit BroadcastUpload extension ==="
+          ls -la dist/Payload/iPhoneCast.app/PlugIns/
+          (cd dist && zip -r ../iPhoneCast.ipa Payload)
+          ls -lh iPhoneCast.ipa
+
+      - name: Upload iPhoneCast.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPhoneCast-ipa
+          path: iPhoneCast.ipa
+          retention-days: 30
