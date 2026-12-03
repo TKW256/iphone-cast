@@ -1,6 +1,9 @@
 """
 iPhoneCast Windows PC All-in-One Companion Receiver GUI
 - Receives up to 120fps H.264 screen mirroring from iPhone (`receiver_core.py`, port 55888).
+- Direct Bridge RL AI integration (`bridge_ai_runner.py`):
+    feeds raw 60fps+ RAM frames directly into bridge-rl-ai with zero screenshots,
+    works even while minimized in the background!
 - Hosts PC Remote Control (live PC screen to iPhone + touch/drag/keyboard),
   Macro Engine (rapid-click / slide / scroll / custom presets),
   and Instant Camera Photo Receiver (`remote_server.py`, port 55889).
@@ -13,10 +16,13 @@ import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
+from typing import Optional
 
 import cv2
+import numpy as np
 from PIL import Image, ImageTk
 
+from bridge_ai_runner import BRIDGE_AI_AVAILABLE, BridgeAIRunner
 from receiver_core import DEFAULT_PORT, IPhoneCastReceiver, StreamConfig, get_tailscale_ip
 from remote_server import CTRL_DEFAULT_PORT, PCRemoteServer
 
@@ -29,12 +35,14 @@ ACCENT = "#4f8cff"
 GREEN = "#39d98a"
 AMBER = "#f5b74c"
 RED = "#ff5c6c"
+GOLD = "#ffd447"
 
 PRESETS: dict[str, StreamConfig] = {
     "120fps 最大 (720p)": StreamConfig(max_dim=1280, fps=120, bitrate=10_000_000),
     "120fps 超低遅延 (540p)": StreamConfig(max_dim=960, fps=120, bitrate=7_000_000),
     "90fps スムーズ (720p)": StreamConfig(max_dim=1280, fps=90, bitrate=8_000_000),
     "60fps 標準 (720p)": StreamConfig(max_dim=1280, fps=60, bitrate=6_000_000),
+    "60fps 外出/Tailscale (540p)": StreamConfig(max_dim=960, fps=60, bitrate=2_500_000),
     "60fps 高画質 (1080p)": StreamConfig(max_dim=1920, fps=60, bitrate=10_000_000),
     "30fps 省電力 (720p)": StreamConfig(max_dim=1280, fps=30, bitrate=3_500_000),
 }
@@ -43,13 +51,15 @@ PRESETS: dict[str, StreamConfig] = {
 class IPhoneCastViewer:
     def __init__(self, root: tk.Tk, *, auto_start: bool = True) -> None:
         self.root = root
-        self.root.title("iPhoneCast — 画面共有 / PC遠隔操作 / マクロ / 写真受信")
-        self.root.geometry("520x930")
-        self.root.minsize(400, 560)
+        self.root.title("自作アプリ PCレシーバー — 画面共有 / 橋AI直結 / PC操作 / マクロ / カメラ")
+        self.root.geometry("620x940")
+        self.root.minsize(460, 580)
         self.root.configure(bg=BG)
 
         self.preset_var = tk.StringVar(value="120fps 最大 (720p)")
         self.topmost_var = tk.BooleanVar(value=False)
+        self.ai_overlay_var = tk.BooleanVar(value=False)
+        self.auto_pause_var = tk.BooleanVar(value=True)
         self.extra_rot = 0  # 0, 90, 180, 270
         self.last_seq = -1
         self._photo: ImageTk.PhotoImage | None = None
@@ -64,6 +74,7 @@ class IPhoneCastViewer:
             photos_dir=self.photos_dir,
             on_photo_received=self._on_photo_received,
         )
+        self.bridge_ai = BridgeAIRunner(frame_provider=self.get_rotated_frame)
         self._build_ui()
 
         if auto_start:
@@ -72,6 +83,19 @@ class IPhoneCastViewer:
             self.root.protocol("WM_DELETE_WINDOW", self._on_close)
             self._tick_video()
             self._tick_status()
+
+    def get_rotated_frame(self) -> Optional[np.ndarray]:
+        """Return the latest BGR frame with user's manual rotation applied (used by AI & preview)."""
+        frame, _ = self.receiver.get_latest_frame()
+        if frame is None:
+            return None
+        if self.extra_rot == 90:
+            return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+        if self.extra_rot == 180:
+            return cv2.rotate(frame, cv2.ROTATE_180)
+        if self.extra_rot == 270:
+            return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        return frame
 
     def _build_ui(self) -> None:
         # ---- Top Control Bar ----
@@ -83,7 +107,7 @@ class IPhoneCastViewer:
 
         self.status_lbl = tk.Label(
             row1,
-            text="🟡 iPhone 待機中（iPhoneCastを開くと自動接続します）",
+            text="🟡 iPhone 待機中（自作アプリから接続してください）",
             bg=CARD,
             fg=AMBER,
             font=("Yu Gothic UI", 9, "bold"),
@@ -168,18 +192,109 @@ class IPhoneCastViewer:
             font=("Yu Gothic UI", 9),
         ).pack(side="right")
 
+        # ---- Integrated Bridge RL AI Bar ----
+        ai_bar = tk.Frame(self.root, bg="#161d2e", padx=10, pady=7)
+        ai_bar.pack(fill="x")
+
+        ai_row1 = tk.Frame(ai_bar, bg="#161d2e")
+        ai_row1.pack(fill="x")
+
+        self.ai_btn = tk.Button(
+            ai_row1,
+            text="🤖 橋AI スタート",
+            command=self._toggle_bridge_ai,
+            bg=GREEN if BRIDGE_AI_AVAILABLE else CARD_ALT,
+            fg="#0b1218" if BRIDGE_AI_AVAILABLE else MUTED,
+            activebackground="#4be89c",
+            activeforeground="#0b1218",
+            relief="flat",
+            padx=12,
+            pady=4,
+            font=("Yu Gothic UI", 9, "bold"),
+            cursor="hand2",
+            state="normal" if BRIDGE_AI_AVAILABLE else "disabled",
+        )
+        self.ai_btn.pack(side="left")
+
+        self.ai_pause_btn = tk.Button(
+            ai_row1,
+            text="⏸ 一時停止",
+            command=self._toggle_ai_pause,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=AMBER,
+            activeforeground="#0b1218",
+            relief="flat",
+            padx=10,
+            pady=4,
+            font=("Yu Gothic UI", 9, "bold"),
+            cursor="hand2",
+            state="disabled",
+        )
+        self.ai_pause_btn.pack(side="left", padx=(6, 0))
+
+        tk.Checkbutton(
+            ai_row1,
+            text="🛡 別画面で自動停止",
+            variable=self.auto_pause_var,
+            command=self._on_auto_pause_toggle,
+            bg="#161d2e",
+            fg=FG,
+            selectcolor=CARD_ALT,
+            activebackground="#161d2e",
+            activeforeground=FG,
+            font=("Yu Gothic UI", 8),
+        ).pack(side="left", padx=(8, 0))
+
+        tk.Checkbutton(
+            ai_row1,
+            text="👁 認識表示",
+            variable=self.ai_overlay_var,
+            command=lambda: setattr(self, "last_seq", -1),
+            bg="#161d2e",
+            fg=FG,
+            selectcolor=CARD_ALT,
+            activebackground="#161d2e",
+            activeforeground=FG,
+            font=("Yu Gothic UI", 8),
+        ).pack(side="left", padx=(4, 0))
+
+        tk.Button(
+            ai_row1,
+            text="🔽 最小化",
+            command=self.root.iconify,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=8,
+            pady=3,
+            font=("Yu Gothic UI", 8),
+            cursor="hand2",
+        ).pack(side="right")
+
+        self.ai_status_lbl = tk.Label(
+            ai_bar,
+            text="🤖 橋AI: 待機中（Discord不要・最小化しても60fps裏動作OK / 既存の学習データを自動引継ぎ）",
+            bg="#161d2e",
+            fg=MUTED,
+            font=("Yu Gothic UI", 8),
+            anchor="w",
+        )
+        self.ai_status_lbl.pack(fill="x", pady=(4, 0))
+
         # ---- Video Canvas ----
         self.canvas = tk.Canvas(self.root, bg="#080a0f", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
 
         self.placeholder_id = self.canvas.create_text(
-            260,
-            390,
-            text="iPhoneCast レシーバー＆PCリモコン 起動中\n\n"
+            310,
+            360,
+            text="自作アプリ PCレシーバー 起動中\n\n"
                  "📺 画面共有：iPhone画面を最大120fpsでここに表示\n"
-                 "🖥 PC操作：iPhoneからこのPC画面を見てタッチ操作\n"
-                 "⚡ マクロ：連打・スライド・スクロールをiPhoneから制御\n"
-                 "📸 カメラ：撮った写真を自動で photos フォルダへ保存",
+                 "🤖 橋AI直結：Discord不要・最小化しても裏で60fps動作\n"
+                 "🖥 PC操作 / ⚡ マクロ / 📸 静音カメラ すべて自動連携",
             fill=MUTED,
             font=("Yu Gothic UI", 10),
             justify="center",
@@ -279,6 +394,20 @@ class IPhoneCastViewer:
     def _toggle_topmost(self) -> None:
         self.root.attributes("-topmost", bool(self.topmost_var.get()))
 
+    def _toggle_bridge_ai(self) -> None:
+        if self.bridge_ai.is_running:
+            self.bridge_ai.stop()
+        else:
+            self.bridge_ai.set_auto_pause_enabled(self.auto_pause_var.get())
+            self.bridge_ai.start()
+
+    def _toggle_ai_pause(self) -> None:
+        if self.bridge_ai.is_running:
+            self.bridge_ai.toggle_manual_pause()
+
+    def _on_auto_pause_toggle(self) -> None:
+        self.bridge_ai.set_auto_pause_enabled(self.auto_pause_var.get())
+
     def _stop_macro(self) -> None:
         self.remote.macro.stop()
 
@@ -306,7 +435,7 @@ class IPhoneCastViewer:
         )
 
     def _save_screenshot(self) -> None:
-        frame, _ = self.receiver.get_latest_frame()
+        frame = self.get_rotated_frame()
         if frame is None:
             return
         shots_dir = self.base_dir / "screenshots"
@@ -316,37 +445,39 @@ class IPhoneCastViewer:
         self.metrics_lbl.configure(text=f"保存: {out.name}", fg=GREEN)
 
     def _tick_video(self) -> None:
+        # Skip GUI rendering when minimized so background AI runs with 0% GUI overhead!
+        if self.root.state() == "iconic":
+            self.root.after(150, self._tick_video)
+            return
+
         frame, seq = self.receiver.get_latest_frame()
         if frame is not None and seq != self.last_seq:
             self.last_seq = seq
-            img_bgr = frame
-            if self.extra_rot == 90:
-                img_bgr = cv2.rotate(img_bgr, cv2.ROTATE_90_CLOCKWISE)
-            elif self.extra_rot == 180:
-                img_bgr = cv2.rotate(img_bgr, cv2.ROTATE_180)
-            elif self.extra_rot == 270:
-                img_bgr = cv2.rotate(img_bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            img_bgr = self.get_rotated_frame()
+            if img_bgr is not None:
+                if self.ai_overlay_var.get():
+                    img_bgr = self.bridge_ai.render_overlay(img_bgr)
 
-            cw = max(1, self.canvas.winfo_width())
-            ch = max(1, self.canvas.winfo_height())
-            fh, fw = img_bgr.shape[:2]
-            scale = min(cw / fw, ch / fh)
-            nw = max(1, int(fw * scale))
-            nh = max(1, int(fh * scale))
+                cw = max(1, self.canvas.winfo_width())
+                ch = max(1, self.canvas.winfo_height())
+                fh, fw = img_bgr.shape[:2]
+                scale = min(cw / fw, ch / fh)
+                nw = max(1, int(fw * scale))
+                nh = max(1, int(fh * scale))
 
-            resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
-            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-            self._photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
+                resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+                self._photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
 
-            if self.placeholder_id is not None:
-                self.canvas.delete(self.placeholder_id)
-                self.placeholder_id = None
+                if self.placeholder_id is not None:
+                    self.canvas.delete(self.placeholder_id)
+                    self.placeholder_id = None
 
-            if self._canvas_img_id is None:
-                self._canvas_img_id = self.canvas.create_image(cw // 2, ch // 2, image=self._photo, anchor="center")
-            else:
-                self.canvas.coords(self._canvas_img_id, cw // 2, ch // 2)
-                self.canvas.itemconfigure(self._canvas_img_id, image=self._photo)
+                if self._canvas_img_id is None:
+                    self._canvas_img_id = self.canvas.create_image(cw // 2, ch // 2, image=self._photo, anchor="center")
+                else:
+                    self.canvas.coords(self._canvas_img_id, cw // 2, ch // 2)
+                    self.canvas.itemconfigure(self._canvas_img_id, image=self._photo)
 
         self.root.after(4, self._tick_video)
 
@@ -367,6 +498,54 @@ class IPhoneCastViewer:
                 fg=AMBER,
             )
             self.metrics_lbl.configure(text="-- fps", fg=MUTED)
+
+        # Bridge AI status & button state
+        ai = self.bridge_ai.get_stats()
+        if ai.running:
+            self.ai_btn.configure(text="⏹ 停止", bg=RED, fg="#ffffff")
+            self.ai_pause_btn.configure(state="normal")
+            if ai.paused:
+                self.ai_pause_btn.configure(text="▶ 再開", bg=GREEN, fg="#0b1218")
+            else:
+                self.ai_pause_btn.configure(text="⏸ 一時停止", bg=AMBER, fg="#0b1218")
+
+            outcome_badge = {
+                "PERFECT": "🌟PERFECT",
+                "GREAT": "💙GREAT",
+                "GOOD": "💚GOOD",
+                "MISS": "❌MISS",
+                "TIME_UP": "⏰時間終了",
+            }.get(ai.last_outcome, ai.last_outcome)
+            tip_txt = f" 橋先={ai.tip_err_px:+.1f}px" if ai.tip_err_px is not None else ""
+            if ai.paused or ai.auto_paused:
+                self.ai_status_lbl.configure(
+                    text=f"🤖 {ai.status_text} | 累計={ai.total_steps} 金色計={ai.total_perfects}",
+                    fg=AMBER,
+                )
+            elif outcome_badge:
+                self.ai_status_lbl.configure(
+                    text=f"🤖 {ai.status_text} | {outcome_badge}{tip_txt} | 連続={ai.streak} 金色計={ai.total_perfects} | 確信度={ai.confidence_pct:.0f}%",
+                    fg=GOLD if ai.last_outcome == "PERFECT" else GREEN,
+                )
+            else:
+                self.ai_status_lbl.configure(
+                    text=f"🤖 {ai.status_text} | 累計試行={ai.total_steps} 金色計={ai.total_perfects} BLE={ai.ble_subs}台",
+                    fg=AMBER,
+                )
+        else:
+            self.ai_btn.configure(
+                text="🤖 橋AI スタート",
+                bg=GREEN if BRIDGE_AI_AVAILABLE else CARD_ALT,
+                fg="#0b1218" if BRIDGE_AI_AVAILABLE else MUTED,
+            )
+            self.ai_pause_btn.configure(text="⏸ 一時停止", bg=CARD_ALT, fg=MUTED, state="disabled")
+            if ai.error_text:
+                self.ai_status_lbl.configure(text=f"🤖 {ai.status_text}", fg=RED)
+            elif ai.total_steps > 0:
+                self.ai_status_lbl.configure(
+                    text=f"🤖 停止中 | 累計試行={ai.total_steps} 金色計={ai.total_perfects} 確信度={ai.confidence_pct:.0f}%",
+                    fg=MUTED,
+                )
 
         if self.remote.macro.running:
             self.remote_lbl.configure(
@@ -405,6 +584,7 @@ class IPhoneCastViewer:
         self.root.after(400, self._tick_status)
 
     def _on_close(self) -> None:
+        self.bridge_ai.stop()
         self.remote.stop()
         self.receiver.stop()
         self.root.destroy()

@@ -5,10 +5,15 @@ final class StreamClient {
     static let pktH264: UInt8 = 0x01
     static let pktMeta: UInt8 = 0x02
 
+    // Fallback Tailscale IP for networks where Bonjour / local LAN discovery is blocked (e.g. eduroam, 4G/5G)
+    private static let fallbackHost = "100.77.67.35"
+    private static let streamPort: UInt16 = 55888
+
     private let queue = DispatchQueue(label: "iphonecast.network.queue", qos: .userInteractive)
     private var browser: NWBrowser?
     private var connection: NWConnection?
     private var lastEndpoint: NWEndpoint?
+    private var fallbackWorkItem: DispatchWorkItem?
     private var isConnected: Bool = false
     private var isStopped: Bool = false
     private var inFlight: Int = 0
@@ -23,7 +28,7 @@ final class StreamClient {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.isStopped = false
-            self.startBrowser()
+            self.startDiscoveryWithFallback()
         }
     }
 
@@ -31,6 +36,8 @@ final class StreamClient {
         queue.sync {
             isStopped = true
             isConnected = false
+            fallbackWorkItem?.cancel()
+            fallbackWorkItem = nil
             connection?.cancel()
             connection = nil
             browser?.cancel()
@@ -71,10 +78,30 @@ final class StreamClient {
         conn.send(content: packet, completion: .contentProcessed { [weak self] err in
             guard let self = self else { return }
             self.inFlight = max(0, self.inFlight - 1)
-            if err != nil && !self.isStopped {
+            if err != nil && !self.isStopped && self.connection === conn {
                 self.handleDisconnect()
             }
         })
+    }
+
+    private func startDiscoveryWithFallback() {
+        fallbackWorkItem?.cancel()
+        fallbackWorkItem = nil
+        startBrowser()
+
+        // If Bonjour doesn't find a LAN PC within 1.2s (eduroam / 4G / 5G), connect via Tailscale directly!
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isStopped, self.connection == nil else { return }
+            self.connectTailscaleFallback()
+        }
+        fallbackWorkItem = item
+        queue.asyncAfter(deadline: .now() + 1.2, execute: item)
+    }
+
+    private func connectTailscaleFallback() {
+        let port = NWEndpoint.Port(rawValue: StreamClient.streamPort) ?? NWEndpoint.Port(integerLiteral: 55888)
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(StreamClient.fallbackHost), port: port)
+        connect(to: endpoint)
     }
 
     private func startBrowser() {
@@ -89,6 +116,8 @@ final class StreamClient {
             guard let first = results.first else { return }
             self.lastEndpoint = first.endpoint
             if self.connection == nil {
+                self.fallbackWorkItem?.cancel()
+                self.fallbackWorkItem = nil
                 self.connect(to: first.endpoint)
             }
         }
@@ -96,9 +125,9 @@ final class StreamClient {
         b.stateUpdateHandler = { [weak self] state in
             guard let self = self, !self.isStopped else { return }
             if case .failed = state {
-                self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                    guard let self = self, !self.isStopped else { return }
-                    self.startBrowser()
+                self.queue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                    guard let self = self, !self.isStopped, self.connection == nil else { return }
+                    self.connectTailscaleFallback()
                 }
             }
         }
@@ -114,7 +143,11 @@ final class StreamClient {
 
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        tcp.connectionTimeout = 5
+        tcp.connectionTimeout = 6
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 10
+        tcp.keepaliveInterval = 5
+        tcp.keepaliveCount = 3
         let params = NWParameters(tls: nil, tcp: tcp)
         params.includePeerToPeer = true
 
@@ -123,12 +156,16 @@ final class StreamClient {
             guard let self = self, !self.isStopped else { return }
             switch state {
             case .ready:
+                self.fallbackWorkItem?.cancel()
+                self.fallbackWorkItem = nil
                 self.isConnected = true
                 self.inFlight = 0
                 self.readLoop(conn)
                 self.onConnected?()
             case .failed, .cancelled:
-                self.handleDisconnect()
+                if self.connection === conn {
+                    self.handleDisconnect()
+                }
             default:
                 break
             }
@@ -146,7 +183,9 @@ final class StreamClient {
                 self.parseConfigLines()
             }
             if isComplete || error != nil {
-                self.handleDisconnect()
+                if self.connection === conn {
+                    self.handleDisconnect()
+                }
                 return
             }
             if self.isConnected && self.connection === conn {
@@ -179,11 +218,7 @@ final class StreamClient {
         guard !isStopped else { return }
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self, !self.isStopped, self.connection == nil else { return }
-            if let ep = self.lastEndpoint {
-                self.connect(to: ep)
-            } else {
-                self.startBrowser()
-            }
+            self.startDiscoveryWithFallback()
         }
     }
 }
