@@ -25,6 +25,8 @@ struct PCControlTabView: View {
             remote.setStream(enabled: true, fps: 30, quality: 52, maxW: 800)
         case 2:
             remote.setStream(enabled: true, fps: 15, quality: 78, maxW: 1280)
+        case 3:
+            remote.setStream(enabled: true, fps: 10, quality: 42, maxW: 640)
         default:
             remote.setStream(enabled: true, fps: 20, quality: 62, maxW: 960)
         }
@@ -83,9 +85,10 @@ struct PCControlTabView: View {
                     Text("標準").tag(0)
                     Text("30fps").tag(1)
                     Text("高画質").tag(2)
+                    Text("省通信").tag(3)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 155)
+                .frame(width: 195)
                 .onChange(of: qualityPreset) { _ in applyStreamSettings() }
             }
             .padding(.horizontal, 12)

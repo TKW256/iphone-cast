@@ -88,10 +88,17 @@ final class PCRemoteClient: ObservableObject {
     static let pktPCStatus: UInt8 = 0x11
     static let pktCmd: UInt8 = 0x20
     static let pktPhoto: UInt8 = 0x21
+    static let ctrlPort: UInt16 = 55889
+
+    private static let keyRemoteIP = "iphonecast_remote_host_ip"
+    private static let keyConnMode = "iphonecast_connection_mode"
 
     @Published var isConnected: Bool = false
     @Published var hostName: String = ""
+    @Published var activeRoute: String = ""
     @Published var statusText: String = "同じWi-FiのWindows PCを探しています..."
+    @Published var remoteHostIP: String = UserDefaults.standard.string(forKey: "iphonecast_remote_host_ip") ?? ""
+    @Published var connectionMode: String = UserDefaults.standard.string(forKey: "iphonecast_connection_mode") ?? "auto" // "auto" or "direct"
     @Published var screenImage: UIImage?
     @Published var screenWidth: Int = 1920
     @Published var screenHeight: Int = 1080
@@ -120,30 +127,64 @@ final class PCRemoteClient: ObservableObject {
     private var desiredFps = 20
     private var desiredQuality = 62
     private var desiredMaxW = 960
+    private var savedIPOnQueue: String = UserDefaults.standard.string(forKey: "iphonecast_remote_host_ip") ?? ""
+    private var savedModeOnQueue: String = UserDefaults.standard.string(forKey: "iphonecast_connection_mode") ?? "auto"
+    private var fallbackWorkItem: DispatchWorkItem?
 
     func start() {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.isStopped = false
-            self.startBrowser()
+            self.startConnectingOnQueue()
+        }
+    }
+
+    func updateRemoteSettings(ip: String, mode: String) {
+        let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMode = (mode == "direct") ? "direct" : "auto"
+        UserDefaults.standard.set(cleanIP, forKey: PCRemoteClient.keyRemoteIP)
+        UserDefaults.standard.set(cleanMode, forKey: PCRemoteClient.keyConnMode)
+        DispatchQueue.main.async {
+            self.remoteHostIP = cleanIP
+            self.connectionMode = cleanMode
+        }
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.savedIPOnQueue = cleanIP
+            self.savedModeOnQueue = cleanMode
+            self.reconnectOnQueue()
         }
     }
 
     func reconnect() {
         queue.async { [weak self] in
-            guard let self = self else { return }
-            self.connection?.cancel()
-            self.connection = nil
-            self.lastEndpoint = nil
-            self.recvBuffer.removeAll()
-            self.startBrowser()
+            self?.reconnectOnQueue()
         }
+    }
+
+    private func reconnectOnQueue() {
+        fallbackWorkItem?.cancel()
+        fallbackWorkItem = nil
+        connection?.cancel()
+        connection = nil
+        browser?.cancel()
+        browser = nil
+        lastEndpoint = nil
+        recvBuffer.removeAll()
+        DispatchQueue.main.async {
+            self.isConnected = false
+            self.activeRoute = ""
+            self.statusText = "PCへ接続中..."
+        }
+        startConnectingOnQueue()
     }
 
     func stop() {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.isStopped = true
+            self.fallbackWorkItem?.cancel()
+            self.fallbackWorkItem = nil
             self.connection?.cancel()
             self.connection = nil
             self.browser?.cancel()
@@ -151,6 +192,7 @@ final class PCRemoteClient: ObservableObject {
             self.recvBuffer.removeAll()
             DispatchQueue.main.async {
                 self.isConnected = false
+                self.activeRoute = ""
             }
         }
     }
@@ -266,7 +308,36 @@ final class PCRemoteClient: ObservableObject {
         })
     }
 
-    // MARK: - Bonjour & TCP Lifecycle
+    // MARK: - Bonjour & Tailscale Direct TCP Lifecycle
+
+    private func startConnectingOnQueue() {
+        fallbackWorkItem?.cancel()
+        fallbackWorkItem = nil
+        guard !isStopped else { return }
+
+        if savedModeOnQueue == "direct", !savedIPOnQueue.isEmpty {
+            connectDirectIP(savedIPOnQueue)
+            return
+        }
+
+        // Auto mode: try local Bonjour first, fall back to Tailscale IP after 1.6s if away from home
+        startBrowser()
+        if !savedIPOnQueue.isEmpty {
+            let ip = savedIPOnQueue
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isStopped, self.connection == nil else { return }
+                self.connectDirectIP(ip)
+            }
+            fallbackWorkItem = item
+            queue.asyncAfter(deadline: .now() + 1.6, execute: item)
+        }
+    }
+
+    private func connectDirectIP(_ ip: String) {
+        let port = NWEndpoint.Port(rawValue: PCRemoteClient.ctrlPort) ?? NWEndpoint.Port(integerLiteral: 55889)
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(ip), port: port)
+        connect(to: endpoint, routeLabel: "🌐 Tailscale (\(ip))")
+    }
 
     private func startBrowser() {
         browser?.cancel()
@@ -279,14 +350,18 @@ final class PCRemoteClient: ObservableObject {
             guard let first = results.first else {
                 DispatchQueue.main.async {
                     if !self.isConnected {
-                        self.statusText = "Windows PCで「iPhone画面共有を起動.bat」を開いてください"
+                        self.statusText = self.savedIPOnQueue.isEmpty
+                            ? "Windows PCで「iPhone画面共有を起動.bat」を開いてください"
+                            : "Wi-Fi探索中 → 見つからなければ Tailscale (\(self.savedIPOnQueue)) へ接続します"
                     }
                 }
                 return
             }
             self.lastEndpoint = first.endpoint
             if self.connection == nil {
-                self.connect(to: first.endpoint)
+                self.fallbackWorkItem?.cancel()
+                self.fallbackWorkItem = nil
+                self.connect(to: first.endpoint, routeLabel: "🏠 ローカルWi-Fi")
             }
         }
 
@@ -295,7 +370,7 @@ final class PCRemoteClient: ObservableObject {
             if case .failed = state {
                 self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                     guard let self = self, !self.isStopped else { return }
-                    self.startBrowser()
+                    self.startConnectingOnQueue()
                 }
             }
         }
@@ -304,13 +379,17 @@ final class PCRemoteClient: ObservableObject {
         b.start(queue: queue)
     }
 
-    private func connect(to endpoint: NWEndpoint) {
+    private func connect(to endpoint: NWEndpoint, routeLabel: String) {
         connection?.cancel()
         recvBuffer.removeAll()
 
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        tcp.connectionTimeout = 5
+        tcp.connectionTimeout = 6
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 10
+        tcp.keepaliveInterval = 5
+        tcp.keepaliveCount = 3
         let params = NWParameters(tls: nil, tcp: tcp)
         params.includePeerToPeer = true
 
@@ -319,9 +398,12 @@ final class PCRemoteClient: ObservableObject {
             guard let self = self, !self.isStopped else { return }
             switch state {
             case .ready:
+                self.fallbackWorkItem?.cancel()
+                self.fallbackWorkItem = nil
                 DispatchQueue.main.async {
                     self.isConnected = true
-                    self.statusText = "Windows PC 接続中"
+                    self.activeRoute = routeLabel
+                    self.statusText = "接続中 (\(routeLabel))"
                 }
                 self.readLoop(conn)
                 if self.desiredStreamEnabled {
@@ -334,7 +416,9 @@ final class PCRemoteClient: ObservableObject {
                     ])
                 }
             case .failed, .cancelled:
-                self.handleDisconnect()
+                if self.connection === conn {
+                    self.handleDisconnect()
+                }
             default:
                 break
             }
@@ -420,17 +504,14 @@ final class PCRemoteClient: ObservableObject {
         recvBuffer.removeAll()
         DispatchQueue.main.async {
             self.isConnected = false
+            self.activeRoute = ""
             self.macroRunning = false
             self.statusText = "PCと再接続しています..."
         }
         guard !isStopped else { return }
-        queue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self = self, !self.isStopped, self.connection == nil else { return }
-            if let ep = self.lastEndpoint {
-                self.connect(to: ep)
-            } else {
-                self.startBrowser()
-            }
+            self.startConnectingOnQueue()
         }
     }
 }

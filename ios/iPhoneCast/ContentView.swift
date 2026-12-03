@@ -83,6 +83,9 @@ struct BroadcastPickerView: UIViewRepresentable {
 struct CastTabView: View {
     @StateObject private var pcBrowser = PCBrowserModel()
     @ObservedObject var remote: PCRemoteClient
+    @State private var ipDraft: String = ""
+    @State private var modeDraft: String = "auto"
+    @State private var savedToast: String = ""
 
     private var isPCFound: Bool {
         !pcBrowser.discoveredHosts.isEmpty || remote.isConnected
@@ -97,93 +100,154 @@ struct CastTabView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 20) {
-                VStack(spacing: 5) {
-                    Text("自作アプリ")
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                    Text("画面共有(最大120fps) / PC操作 / マクロ / 静音カメラ")
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                }
-                .padding(.top, 18)
-
-                // PC discovery status card
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(isPCFound ? Color.green : Color.orange)
-                        .frame(width: 12, height: 12)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(isPCFound ? "Windows PC 接続準備OK" : "PCを検索中...")
-                            .font(.headline)
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(spacing: 4) {
+                        Text("自作アプリ")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
                             .foregroundColor(.white)
-                        Text(pcBrowser.statusMessage)
+                        Text("画面共有(最大120fps) / PC操作 / マクロ / 静音カメラ")
                             .font(.caption)
                             .foregroundColor(.gray)
-                            .lineLimit(2)
                     }
-                    Spacer()
-                    Button(action: {
-                        pcBrowser.start()
-                        remote.reconnect()
-                    }) {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundColor(.white.opacity(0.85))
-                            .padding(8)
-                            .background(Color.white.opacity(0.1))
-                            .clipShape(Circle())
-                    }
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.07))
-                .cornerRadius(16)
-                .padding(.horizontal, 20)
+                    .padding(.top, 14)
 
-                Spacer()
-
-                // Big Broadcast Picker button
-                VStack(spacing: 14) {
-                    ZStack {
+                    // PC discovery status card
+                    HStack(spacing: 12) {
                         Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: isPCFound
-                                        ? [Color(red: 0.20, green: 0.55, blue: 1.0), Color(red: 0.18, green: 0.82, blue: 0.56)]
-                                        : [Color(red: 0.28, green: 0.34, blue: 0.48), Color(red: 0.22, green: 0.27, blue: 0.38)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 132, height: 132)
-                            .shadow(color: (isPCFound ? Color.blue : Color.black).opacity(0.45), radius: 20, y: 8)
-
-                        BroadcastPickerView()
-                            .frame(width: 86, height: 86)
+                            .fill(isPCFound ? Color.green : Color.orange)
+                            .frame(width: 12, height: 12)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(isPCFound ? "Windows PC 接続準備OK" : "PCを検索中...")
+                                .font(.headline)
+                                .foregroundColor(.white)
+                            Text(remote.isConnected ? "\(remote.hostName) (\(remote.activeRoute))" : pcBrowser.statusMessage)
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        Button(action: {
+                            pcBrowser.start()
+                            remote.reconnect()
+                        }) {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundColor(.white.opacity(0.85))
+                                .padding(8)
+                                .background(Color.white.opacity(0.1))
+                                .clipShape(Circle())
+                        }
                     }
+                    .padding(14)
+                    .background(Color.white.opacity(0.07))
+                    .cornerRadius(16)
+                    .padding(.horizontal, 18)
 
-                    Text("丸ボタンをタップ →「ブロードキャストを開始」")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(.white.opacity(0.9))
+                    // Big Broadcast Picker button
+                    VStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: isPCFound
+                                            ? [Color(red: 0.20, green: 0.55, blue: 1.0), Color(red: 0.18, green: 0.82, blue: 0.56)]
+                                            : [Color(red: 0.28, green: 0.34, blue: 0.48), Color(red: 0.22, green: 0.27, blue: 0.38)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 124, height: 124)
+                                .shadow(color: (isPCFound ? Color.blue : Color.black).opacity(0.45), radius: 18, y: 6)
+
+                            BroadcastPickerView()
+                                .frame(width: 82, height: 82)
+                        }
+
+                        Text("丸ボタンをタップ →「ブロードキャストを開始」")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                    }
+                    .padding(.vertical, 8)
+
+                    // Tailscale / Remote IP Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("外出先接続（Tailscale IP）", systemImage: "globe")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.white)
+                            Spacer()
+                            if !savedToast.isEmpty {
+                                Text(savedToast)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.green)
+                            }
+                        }
+
+                        Text("PCとiPhoneでTailscaleをONにして、PCの 100.x.x.x を入れておくと4G/5GからPC操作・マクロ・写真送信が使えます。")
+                            .font(.caption2)
+                            .foregroundColor(.gray)
+
+                        Picker("接続モード", selection: $modeDraft) {
+                            Text("自動 (Wi-Fi→外IP)").tag("auto")
+                            Text("IP直結 (Tailscale)").tag("direct")
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: modeDraft) { newMode in
+                            remote.updateRemoteSettings(ip: ipDraft, mode: newMode)
+                        }
+
+                        HStack(spacing: 8) {
+                            TextField("例: 100.101.102.103", text: $ipDraft)
+                                .keyboardType(.decimalPad)
+                                .textFieldStyle(.plain)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.1))
+                                .foregroundColor(.white)
+                                .cornerRadius(8)
+
+                            Button(action: {
+                                remote.updateRemoteSettings(ip: ipDraft, mode: modeDraft)
+                                savedToast = "保存＆接続中"
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    savedToast = ""
+                                }
+                            }) {
+                                Text("保存＆接続")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .background(Color.blue)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(8)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color.white.opacity(0.06))
+                    .cornerRadius(16)
+                    .padding(.horizontal, 18)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("画質・FPS設定（最大120fps）はPC側からいつでも切替できます", systemImage: "slider.horizontal.3")
+                        Label("下のタブから PC画面操作・連打/スライドマクロ・静音カメラ が使えます", systemImage: "rectangle.grid.2x2")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.gray)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color.white.opacity(0.04))
+                    .cornerRadius(12)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
                 }
-
-                Spacer()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("画質・FPS設定（最大120fps）はPC側からいつでも切替できます", systemImage: "slider.horizontal.3")
-                    Label("下のタブから PC画面操作・連打/スライドマクロ・静音カメラ が使えます", systemImage: "rectangle.grid.2x2")
-                    Label("共有を止めるときは画面左上の赤い時間表示をタップ", systemImage: "stop.circle")
-                }
-                .font(.caption)
-                .foregroundColor(.gray)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color.white.opacity(0.05))
-                .cornerRadius(14)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
             }
         }
-        .onAppear { pcBrowser.start() }
+        .onAppear {
+            ipDraft = remote.remoteHostIP
+            modeDraft = remote.connectionMode
+            pcBrowser.start()
+        }
         .onDisappear { pcBrowser.stop() }
     }
 }

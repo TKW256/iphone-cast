@@ -18,6 +18,7 @@ from typing import Optional
 
 import av
 import cv2
+import ifaddr
 import numpy as np
 from zeroconf import ServiceInfo, Zeroconf
 
@@ -82,6 +83,25 @@ def get_local_ipv4_addresses() -> list[str]:
         pass
 
     return ips or ["127.0.0.1"]
+
+
+def get_tailscale_ip() -> Optional[str]:
+    """Return this PC's Tailscale IPv4 (100.64.0.0/10 CGNAT range) if Tailscale is active."""
+    try:
+        for adapter in ifaddr.get_adapters():
+            for ip in adapter.ips:
+                if isinstance(ip.ip, str):
+                    parts = ip.ip.split(".")
+                    if len(parts) == 4:
+                        try:
+                            a, b = int(parts[0]), int(parts[1])
+                            if a == 100 and 64 <= b <= 127:
+                                return ip.ip
+                        except ValueError:
+                            pass
+    except Exception:
+        pass
+    return None
 
 
 def _recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:

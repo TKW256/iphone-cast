@@ -17,7 +17,7 @@ from tkinter import ttk
 import cv2
 from PIL import Image, ImageTk
 
-from receiver_core import DEFAULT_PORT, IPhoneCastReceiver, StreamConfig
+from receiver_core import DEFAULT_PORT, IPhoneCastReceiver, StreamConfig, get_tailscale_ip
 from remote_server import CTRL_DEFAULT_PORT, PCRemoteServer
 
 BG = "#11131a"
@@ -186,12 +186,15 @@ class IPhoneCastViewer:
         )
         self.canvas.bind("<Configure>", self._on_canvas_resize)
 
-        # ---- Bottom Remote / Macro / Photo Status Bar ----
+        # ---- Bottom Remote / Macro / Photo / Tailscale Status Bar ----
         bottom = tk.Frame(self.root, bg=CARD, padx=10, pady=8)
         bottom.pack(fill="x")
 
+        b_row1 = tk.Frame(bottom, bg=CARD)
+        b_row1.pack(fill="x")
+
         self.remote_lbl = tk.Label(
-            bottom,
+            b_row1,
             text="📱 リモコン/カメラ: 待機中 (ポート 55889)",
             bg=CARD,
             fg=MUTED,
@@ -201,7 +204,7 @@ class IPhoneCastViewer:
         self.remote_lbl.pack(side="left", fill="x", expand=True)
 
         self.macro_stop_btn = tk.Button(
-            bottom,
+            b_row1,
             text="⏹ マクロ緊急停止",
             command=self._stop_macro,
             bg=RED,
@@ -216,7 +219,7 @@ class IPhoneCastViewer:
         )
 
         tk.Button(
-            bottom,
+            b_row1,
             text="📂 写真フォルダ",
             command=self._open_photos_folder,
             bg=CARD_ALT,
@@ -229,6 +232,37 @@ class IPhoneCastViewer:
             font=("Yu Gothic UI", 9),
             cursor="hand2",
         ).pack(side="right")
+
+        b_row2 = tk.Frame(bottom, bg=CARD)
+        b_row2.pack(fill="x", pady=(4, 0))
+
+        self.tailscale_ip: str | None = get_tailscale_ip()
+        self.tailscale_lbl = tk.Label(
+            b_row2,
+            text=f"🌐 Tailscale IP: {self.tailscale_ip}" if self.tailscale_ip else "🌐 Tailscale: 未接続（外出先から繋ぐときはTailscaleを起動）",
+            bg=CARD,
+            fg=ACCENT if self.tailscale_ip else MUTED,
+            font=("Consolas", 8),
+            anchor="w",
+        )
+        self.tailscale_lbl.pack(side="left", fill="x", expand=True)
+
+        self.copy_ts_btn = tk.Button(
+            b_row2,
+            text="📋 IPコピー",
+            command=self._copy_tailscale_ip,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=6,
+            pady=1,
+            font=("Yu Gothic UI", 8),
+            cursor="hand2",
+        )
+        if self.tailscale_ip:
+            self.copy_ts_btn.pack(side="right")
 
     def _on_canvas_resize(self, event) -> None:
         if self.placeholder_id is not None:
@@ -247,6 +281,13 @@ class IPhoneCastViewer:
 
     def _stop_macro(self) -> None:
         self.remote.macro.stop()
+
+    def _copy_tailscale_ip(self) -> None:
+        if not self.tailscale_ip:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.tailscale_ip)
+        self.tailscale_lbl.configure(text=f"🌐 Tailscale IP: {self.tailscale_ip}（コピーしました！）", fg=GREEN)
 
     def _open_photos_folder(self) -> None:
         self.photos_dir.mkdir(parents=True, exist_ok=True)
@@ -348,6 +389,18 @@ class IPhoneCastViewer:
                     text=f"📱 リモコン/カメラ: 待機中 (ポート {self.remote.port})",
                     fg=MUTED,
                 )
+
+        ts_ip = get_tailscale_ip()
+        if ts_ip != self.tailscale_ip:
+            self.tailscale_ip = ts_ip
+            if ts_ip:
+                self.tailscale_lbl.configure(text=f"🌐 Tailscale IP: {ts_ip}", fg=ACCENT)
+                if not self.copy_ts_btn.winfo_ismapped():
+                    self.copy_ts_btn.pack(side="right")
+            else:
+                self.tailscale_lbl.configure(text="🌐 Tailscale: 未接続（外出先から繋ぐときはTailscaleを起動）", fg=MUTED)
+                if self.copy_ts_btn.winfo_ismapped():
+                    self.copy_ts_btn.pack_forget()
 
         self.root.after(400, self._tick_status)
 
