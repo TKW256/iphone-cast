@@ -1,13 +1,15 @@
 """
-iPhoneCast Windows PC 60fps Viewer GUI
-- Displays the live 60fps H.264 stream from our custom iOS ReplayKit app.
-- Zero manual IP setup (Bonjour auto-discovery).
-- Supports dynamic quality/FPS switching, always-on-top, manual rotation, and 1-click screenshot.
+iPhoneCast Windows PC All-in-One Companion Receiver GUI
+- Receives up to 120fps H.264 screen mirroring from iPhone (`receiver_core.py`, port 55888).
+- Hosts PC Remote Control (live PC screen to iPhone + touch/drag/keyboard),
+  Macro Engine (rapid-click / slide / scroll / custom presets),
+  and Instant Camera Photo Receiver (`remote_server.py`, port 55889).
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
@@ -16,6 +18,7 @@ import cv2
 from PIL import Image, ImageTk
 
 from receiver_core import DEFAULT_PORT, IPhoneCastReceiver, StreamConfig
+from remote_server import CTRL_DEFAULT_PORT, PCRemoteServer
 
 BG = "#11131a"
 CARD = "#1b1f2b"
@@ -25,6 +28,7 @@ MUTED = "#98a2b8"
 ACCENT = "#4f8cff"
 GREEN = "#39d98a"
 AMBER = "#f5b74c"
+RED = "#ff5c6c"
 
 PRESETS: dict[str, StreamConfig] = {
     "120fps 最大 (720p)": StreamConfig(max_dim=1280, fps=120, bitrate=10_000_000),
@@ -39,9 +43,9 @@ PRESETS: dict[str, StreamConfig] = {
 class IPhoneCastViewer:
     def __init__(self, root: tk.Tk, *, auto_start: bool = True) -> None:
         self.root = root
-        self.root.title("iPhoneCast — 最大120fps 画面共有レシーバー")
-        self.root.geometry("500x920")
-        self.root.minsize(360, 520)
+        self.root.title("iPhoneCast — 画面共有 / PC遠隔操作 / マクロ / 写真受信")
+        self.root.geometry("520x930")
+        self.root.minsize(400, 560)
         self.root.configure(bg=BG)
 
         self.preset_var = tk.StringVar(value="120fps 最大 (720p)")
@@ -50,13 +54,21 @@ class IPhoneCastViewer:
         self.last_seq = -1
         self._photo: ImageTk.PhotoImage | None = None
         self._canvas_img_id: int | None = None
-        self._toast_until = 0.0
 
+        self.base_dir = Path(__file__).resolve().parent.parent
+        self.photos_dir = self.base_dir / "photos"
         self.receiver = IPhoneCastReceiver(port=DEFAULT_PORT, config=PRESETS[self.preset_var.get()])
+        self.remote = PCRemoteServer(
+            port=CTRL_DEFAULT_PORT,
+            presets_path=self.base_dir / "macros.json",
+            photos_dir=self.photos_dir,
+            on_photo_received=self._on_photo_received,
+        )
         self._build_ui()
 
         if auto_start:
             self.receiver.start()
+            self.remote.start()
             self.root.protocol("WM_DELETE_WINDOW", self._on_close)
             self._tick_video()
             self._tick_status()
@@ -71,7 +83,7 @@ class IPhoneCastViewer:
 
         self.status_lbl = tk.Label(
             row1,
-            text="🟡 iPhone 待機中（iPhoneCastから画面共有を開始してください）",
+            text="🟡 iPhone 待機中（iPhoneCastを開くと自動接続します）",
             bg=CARD,
             fg=AMBER,
             font=("Yu Gothic UI", 9, "bold"),
@@ -161,17 +173,62 @@ class IPhoneCastViewer:
         self.canvas.pack(fill="both", expand=True)
 
         self.placeholder_id = self.canvas.create_text(
-            250,
-            400,
-            text="iPhoneCast レシーバー起動中\n\n"
-                 "① PC と iPhone を同じ Wi-Fi に接続\n"
-                 "② iPhone で「iPhoneCast」アプリを開く\n"
-                 "③ 画面共有ボタンを押すと自動で60fps表示されます",
+            260,
+            390,
+            text="iPhoneCast レシーバー＆PCリモコン 起動中\n\n"
+                 "📺 画面共有：iPhone画面を最大120fpsでここに表示\n"
+                 "🖥 PC操作：iPhoneからこのPC画面を見てタッチ操作\n"
+                 "⚡ マクロ：連打・スライド・スクロールをiPhoneから制御\n"
+                 "📸 カメラ：撮った写真を自動で photos フォルダへ保存",
             fill=MUTED,
-            font=("Yu Gothic UI", 11),
+            font=("Yu Gothic UI", 10),
             justify="center",
         )
         self.canvas.bind("<Configure>", self._on_canvas_resize)
+
+        # ---- Bottom Remote / Macro / Photo Status Bar ----
+        bottom = tk.Frame(self.root, bg=CARD, padx=10, pady=8)
+        bottom.pack(fill="x")
+
+        self.remote_lbl = tk.Label(
+            bottom,
+            text="📱 リモコン/カメラ: 待機中 (ポート 55889)",
+            bg=CARD,
+            fg=MUTED,
+            font=("Yu Gothic UI", 9),
+            anchor="w",
+        )
+        self.remote_lbl.pack(side="left", fill="x", expand=True)
+
+        self.macro_stop_btn = tk.Button(
+            bottom,
+            text="⏹ マクロ緊急停止",
+            command=self._stop_macro,
+            bg=RED,
+            fg="#ffffff",
+            activebackground="#ff3b4f",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=10,
+            pady=3,
+            font=("Yu Gothic UI", 9, "bold"),
+            cursor="hand2",
+        )
+
+        tk.Button(
+            bottom,
+            text="📂 写真フォルダ",
+            command=self._open_photos_folder,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=8,
+            pady=3,
+            font=("Yu Gothic UI", 9),
+            cursor="hand2",
+        ).pack(side="right")
 
     def _on_canvas_resize(self, event) -> None:
         if self.placeholder_id is not None:
@@ -183,16 +240,35 @@ class IPhoneCastViewer:
 
     def _rotate_90(self) -> None:
         self.extra_rot = (self.extra_rot + 90) % 360
-        self.last_seq = -1  # Force redraw
+        self.last_seq = -1
 
     def _toggle_topmost(self) -> None:
         self.root.attributes("-topmost", bool(self.topmost_var.get()))
+
+    def _stop_macro(self) -> None:
+        self.remote.macro.stop()
+
+    def _open_photos_folder(self) -> None:
+        self.photos_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(self.photos_dir))
+        except Exception:
+            pass
+
+    def _on_photo_received(self, path: Path) -> None:
+        self.root.after(
+            0,
+            lambda p=path: self.remote_lbl.configure(
+                text=f"📸 写真を受信保存しました: {p.name}",
+                fg=GREEN,
+            ),
+        )
 
     def _save_screenshot(self) -> None:
         frame, _ = self.receiver.get_latest_frame()
         if frame is None:
             return
-        shots_dir = Path(__file__).resolve().parent.parent / "screenshots"
+        shots_dir = self.base_dir / "screenshots"
         shots_dir.mkdir(exist_ok=True)
         out = shots_dir / f"iphone_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
         cv2.imwrite(str(out), frame)
@@ -231,14 +307,13 @@ class IPhoneCastViewer:
                 self.canvas.coords(self._canvas_img_id, cw // 2, ch // 2)
                 self.canvas.itemconfigure(self._canvas_img_id, image=self._photo)
 
-        # ~250Hz UI poll so 60–120fps frames display with minimal jitter
         self.root.after(4, self._tick_video)
 
     def _tick_status(self) -> None:
         st = self.receiver.get_stats()
         if st.connected:
             self.status_lbl.configure(
-                text=f"🟢 接続中 ({st.client_ip})  {st.width}x{st.height}",
+                text=f"🟢 画面共有中 ({st.client_ip})  {st.width}x{st.height}",
                 fg=GREEN,
             )
             self.metrics_lbl.configure(
@@ -247,13 +322,37 @@ class IPhoneCastViewer:
             )
         else:
             self.status_lbl.configure(
-                text=f"🟡 待機中 ({st.local_ip}:{st.port} / Bonjour公開中)",
+                text=f"🟡 画面共有待機中 ({st.local_ip}:{st.port})",
                 fg=AMBER,
             )
             self.metrics_lbl.configure(text="-- fps", fg=MUTED)
-        self.root.after(500, self._tick_status)
+
+        if self.remote.macro.running:
+            self.remote_lbl.configure(
+                text=f"⚡ マクロ実行中: {self.remote.macro.active_name} ({self.remote.macro.cycle_count}回)",
+                fg=AMBER,
+            )
+            if not self.macro_stop_btn.winfo_ismapped():
+                self.macro_stop_btn.pack(side="right", padx=(0, 6))
+        else:
+            if self.macro_stop_btn.winfo_ismapped():
+                self.macro_stop_btn.pack_forget()
+            if self.remote.client_connected:
+                extra = f" | 最新写真: {self.remote.last_photo_name}" if self.remote.last_photo_name else ""
+                self.remote_lbl.configure(
+                    text=f"🟢 iPhone接続中 ({self.remote.client_ip}){extra}",
+                    fg=GREEN,
+                )
+            else:
+                self.remote_lbl.configure(
+                    text=f"📱 リモコン/カメラ: 待機中 (ポート {self.remote.port})",
+                    fg=MUTED,
+                )
+
+        self.root.after(400, self._tick_status)
 
     def _on_close(self) -> None:
+        self.remote.stop()
         self.receiver.stop()
         self.root.destroy()
 

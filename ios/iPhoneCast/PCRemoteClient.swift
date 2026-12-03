@@ -1,0 +1,436 @@
+import Foundation
+import Network
+import UIKit
+
+struct MacroPreset: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var type: String // "rapid", "slide", "scroll"
+
+    // Rapid click options
+    var mode: String = "cursor" // "cursor" or "point"
+    var nx: Double = 0.5
+    var ny: Double = 0.5
+    var action: String = "left" // "left", "right", "space", "enter"
+
+    // Slide options
+    var nx1: Double = 0.5
+    var ny1: Double = 0.72
+    var nx2: Double = 0.5
+    var ny2: Double = 0.28
+    var durationMs: Int = 280
+    var roundTrip: Bool = false
+
+    // Scroll options
+    var direction: String = "down" // "down", "up"
+    var amount: Int = 2
+
+    // Common timing
+    var intervalMs: Int = 50
+    var count: Int = 0 // 0 = infinite
+
+    func toDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "name": name,
+            "type": type,
+            "interval_ms": intervalMs,
+            "count": count,
+        ]
+        switch type {
+        case "rapid":
+            d["mode"] = mode
+            d["nx"] = nx
+            d["ny"] = ny
+            d["action"] = action
+        case "slide":
+            d["nx1"] = nx1
+            d["ny1"] = ny1
+            d["nx2"] = nx2
+            d["ny2"] = ny2
+            d["duration_ms"] = durationMs
+            d["round_trip"] = roundTrip
+        case "scroll":
+            d["direction"] = direction
+            d["amount"] = amount
+        default:
+            break
+        }
+        return d
+    }
+
+    static func fromDict(_ d: [String: Any]) -> MacroPreset {
+        var p = MacroPreset(
+            id: (d["id"] as? String) ?? UUID().uuidString,
+            name: (d["name"] as? String) ?? "マクロ",
+            type: (d["type"] as? String) ?? "rapid"
+        )
+        if let v = d["mode"] as? String { p.mode = v }
+        if let v = d["nx"] as? Double { p.nx = v }
+        if let v = d["ny"] as? Double { p.ny = v }
+        if let v = d["action"] as? String { p.action = v }
+        if let v = d["nx1"] as? Double { p.nx1 = v }
+        if let v = d["ny1"] as? Double { p.ny1 = v }
+        if let v = d["nx2"] as? Double { p.nx2 = v }
+        if let v = d["ny2"] as? Double { p.ny2 = v }
+        if let v = d["duration_ms"] as? Int { p.durationMs = v }
+        if let v = d["round_trip"] as? Bool { p.roundTrip = v }
+        if let v = d["direction"] as? String { p.direction = v }
+        if let v = d["amount"] as? Int { p.amount = v }
+        if let v = d["interval_ms"] as? Int { p.intervalMs = v }
+        if let v = d["count"] as? Int { p.count = v }
+        return p
+    }
+}
+
+final class PCRemoteClient: ObservableObject {
+    static let pktPCFrame: UInt8 = 0x10
+    static let pktPCStatus: UInt8 = 0x11
+    static let pktCmd: UInt8 = 0x20
+    static let pktPhoto: UInt8 = 0x21
+
+    @Published var isConnected: Bool = false
+    @Published var hostName: String = ""
+    @Published var statusText: String = "同じWi-FiのWindows PCを探しています..."
+    @Published var screenImage: UIImage?
+    @Published var screenWidth: Int = 1920
+    @Published var screenHeight: Int = 1080
+    @Published var macroRunning: Bool = false
+    @Published var activeMacroName: String = ""
+    @Published var cycleCount: Int = 0
+    @Published var cursorNX: Double = 0.5
+    @Published var cursorNY: Double = 0.5
+    @Published var pickedNX: Double = 0.5
+    @Published var pickedNY: Double = 0.5
+    @Published var lastPhotoSaved: String = ""
+    @Published var presets: [MacroPreset] = [
+        MacroPreset(id: "rapid-left", name: "⚡ 高速左クリック連打", type: "rapid", mode: "cursor", action: "left", intervalMs: 50, count: 0),
+        MacroPreset(id: "slide-vertical", name: "👆 縦スライド繰り返し", type: "slide", nx1: 0.5, ny1: 0.72, nx2: 0.5, ny2: 0.28, durationMs: 280, roundTrip: false, intervalMs: 800, count: 0),
+        MacroPreset(id: "slide-roundtrip", name: "↔️ 左右往復スライド", type: "slide", nx1: 0.30, ny1: 0.50, nx2: 0.70, ny2: 0.50, durationMs: 350, roundTrip: true, intervalMs: 200, count: 0),
+        MacroPreset(id: "auto-scroll-down", name: "📜 ゆっくり自動スクロール", type: "scroll", direction: "down", amount: 2, intervalMs: 400, count: 0),
+    ]
+
+    private let queue = DispatchQueue(label: "iphonecast.ctrl.queue", qos: .userInteractive)
+    private var browser: NWBrowser?
+    private var connection: NWConnection?
+    private var lastEndpoint: NWEndpoint?
+    private var recvBuffer = Data()
+    private var isStopped = false
+    private var desiredStreamEnabled = false
+    private var desiredFps = 20
+    private var desiredQuality = 62
+    private var desiredMaxW = 960
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.isStopped = false
+            self.startBrowser()
+        }
+    }
+
+    func reconnect() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.connection?.cancel()
+            self.connection = nil
+            self.lastEndpoint = nil
+            self.recvBuffer.removeAll()
+            self.startBrowser()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.isStopped = true
+            self.connection?.cancel()
+            self.connection = nil
+            self.browser?.cancel()
+            self.browser = nil
+            self.recvBuffer.removeAll()
+            DispatchQueue.main.async {
+                self.isConnected = false
+            }
+        }
+    }
+
+    // MARK: - Commands to PC
+
+    func setStream(enabled: Bool, fps: Int = 20, quality: Int = 62, maxW: Int = 960) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.desiredStreamEnabled = enabled
+            self.desiredFps = fps
+            self.desiredQuality = quality
+            self.desiredMaxW = maxW
+            self.sendCommandOnQueue([
+                "cmd": "stream",
+                "enabled": enabled,
+                "fps": fps,
+                "quality": quality,
+                "max_w": maxW,
+            ])
+        }
+    }
+
+    func click(nx: Double, ny: Double, button: String = "left", double: Bool = false) {
+        sendCommand(["cmd": "click", "nx": nx, "ny": ny, "button": button, "double": double])
+    }
+
+    func clickAtCursor(button: String = "left", double: Bool = false) {
+        sendCommand(["cmd": "click", "button": button, "double": double])
+    }
+
+    func mouseDown(nx: Double, ny: Double, button: String = "left") {
+        sendCommand(["cmd": "mouse_down", "nx": nx, "ny": ny, "button": button])
+    }
+
+    func mouseMove(nx: Double, ny: Double) {
+        sendCommand(["cmd": "mouse_move", "nx": nx, "ny": ny])
+    }
+
+    func mouseUp(nx: Double, ny: Double, button: String = "left") {
+        sendCommand(["cmd": "mouse_up", "nx": nx, "ny": ny, "button": button])
+    }
+
+    func moveRel(dx: Double, dy: Double) {
+        sendCommand(["cmd": "move_rel", "dx": dx, "dy": dy])
+    }
+
+    func scroll(delta: Int) {
+        sendCommand(["cmd": "scroll", "delta": delta])
+    }
+
+    func typeText(_ text: String) {
+        guard !text.isEmpty else { return }
+        sendCommand(["cmd": "type_text", "text": text])
+    }
+
+    func sendKey(_ key: String) {
+        sendCommand(["cmd": "key", "key": key])
+    }
+
+    func startMacro(_ preset: MacroPreset) {
+        sendCommand(["cmd": "macro_start", "config": preset.toDict()])
+    }
+
+    func stopMacro() {
+        sendCommand(["cmd": "macro_stop"])
+    }
+
+    func savePresets(_ list: [MacroPreset]) {
+        DispatchQueue.main.async {
+            self.presets = list
+        }
+        sendCommand(["cmd": "macro_save_presets", "presets": list.map { $0.toDict() }])
+    }
+
+    func requestCursor() {
+        sendCommand(["cmd": "get_cursor"])
+    }
+
+    func sendPhoto(_ jpegData: Data, completion: ((Bool) -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self = self, let conn = self.connection else {
+                DispatchQueue.main.async { completion?(false) }
+                return
+            }
+            self.sendFramed(type: PCRemoteClient.pktPhoto, payload: jpegData, on: conn) { ok in
+                DispatchQueue.main.async { completion?(ok) }
+            }
+        }
+    }
+
+    private func sendCommand(_ dict: [String: Any]) {
+        queue.async { [weak self] in
+            self?.sendCommandOnQueue(dict)
+        }
+    }
+
+    private func sendCommandOnQueue(_ dict: [String: Any]) {
+        guard let conn = connection,
+              let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        sendFramed(type: PCRemoteClient.pktCmd, payload: data, on: conn, completion: nil)
+    }
+
+    private func sendFramed(type: UInt8, payload: Data, on conn: NWConnection, completion: ((Bool) -> Void)?) {
+        var length = UInt32(payload.count).bigEndian
+        var packet = Data(capacity: 5 + payload.count)
+        packet.append(type)
+        withUnsafeBytes(of: &length) { packet.append(contentsOf: $0) }
+        packet.append(payload)
+
+        conn.send(content: packet, completion: .contentProcessed { err in
+            completion?(err == nil)
+        })
+    }
+
+    // MARK: - Bonjour & TCP Lifecycle
+
+    private func startBrowser() {
+        browser?.cancel()
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let b = NWBrowser(for: .bonjour(type: "_iphonecast-ctrl._tcp", domain: nil), using: params)
+
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            guard let self = self, !self.isStopped else { return }
+            guard let first = results.first else {
+                DispatchQueue.main.async {
+                    if !self.isConnected {
+                        self.statusText = "Windows PCで「iPhone画面共有を起動.bat」を開いてください"
+                    }
+                }
+                return
+            }
+            self.lastEndpoint = first.endpoint
+            if self.connection == nil {
+                self.connect(to: first.endpoint)
+            }
+        }
+
+        b.stateUpdateHandler = { [weak self] state in
+            guard let self = self, !self.isStopped else { return }
+            if case .failed = state {
+                self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self = self, !self.isStopped else { return }
+                    self.startBrowser()
+                }
+            }
+        }
+
+        browser = b
+        b.start(queue: queue)
+    }
+
+    private func connect(to endpoint: NWEndpoint) {
+        connection?.cancel()
+        recvBuffer.removeAll()
+
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 5
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.includePeerToPeer = true
+
+        let conn = NWConnection(to: endpoint, using: params)
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self = self, !self.isStopped else { return }
+            switch state {
+            case .ready:
+                DispatchQueue.main.async {
+                    self.isConnected = true
+                    self.statusText = "Windows PC 接続中"
+                }
+                self.readLoop(conn)
+                if self.desiredStreamEnabled {
+                    self.sendCommandOnQueue([
+                        "cmd": "stream",
+                        "enabled": true,
+                        "fps": self.desiredFps,
+                        "quality": self.desiredQuality,
+                        "max_w": self.desiredMaxW,
+                    ])
+                }
+            case .failed, .cancelled:
+                self.handleDisconnect()
+            default:
+                break
+            }
+        }
+
+        connection = conn
+        conn.start(queue: queue)
+    }
+
+    private func readLoop(_ conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 131072) { [weak self] data, _, isComplete, error in
+            guard let self = self, !self.isStopped else { return }
+            if let data = data, !data.isEmpty {
+                self.recvBuffer.append(data)
+                self.processBuffer()
+            }
+            if isComplete || error != nil {
+                self.handleDisconnect()
+                return
+            }
+            if self.connection === conn {
+                self.readLoop(conn)
+            }
+        }
+    }
+
+    private func processBuffer() {
+        while recvBuffer.count >= 5 {
+            let pktType = recvBuffer[recvBuffer.startIndex]
+            let b0 = UInt32(recvBuffer[recvBuffer.startIndex + 1])
+            let b1 = UInt32(recvBuffer[recvBuffer.startIndex + 2])
+            let b2 = UInt32(recvBuffer[recvBuffer.startIndex + 3])
+            let b3 = UInt32(recvBuffer[recvBuffer.startIndex + 4])
+            let length = Int((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+
+            if length < 0 || length > 16 * 1024 * 1024 {
+                handleDisconnect()
+                return
+            }
+            if recvBuffer.count < 5 + length {
+                return
+            }
+
+            let payload = recvBuffer.subdata(in: 5..<(5 + length))
+            recvBuffer.removeSubrange(0..<(5 + length))
+
+            if pktType == PCRemoteClient.pktPCFrame {
+                if let img = UIImage(data: payload) {
+                    DispatchQueue.main.async {
+                        self.screenImage = img
+                    }
+                }
+            } else if pktType == PCRemoteClient.pktPCStatus {
+                handleStatusJSON(payload)
+            }
+        }
+    }
+
+    private func handleStatusJSON(_ data: Data) {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        DispatchQueue.main.async {
+            if let h = obj["host"] as? String {
+                self.hostName = h
+                self.statusText = "接続中: \(h)"
+            }
+            if let w = obj["screen_w"] as? Int { self.screenWidth = w }
+            if let h = obj["screen_h"] as? Int { self.screenHeight = h }
+            if let r = obj["macro_running"] as? Bool { self.macroRunning = r }
+            if let n = obj["active_macro"] as? String { self.activeMacroName = n }
+            if let c = obj["cycle_count"] as? Int { self.cycleCount = c }
+            if let cx = obj["cursor_nx"] as? Double { self.cursorNX = cx }
+            if let cy = obj["cursor_ny"] as? Double { self.cursorNY = cy }
+            if let saved = obj["photo_saved"] as? String { self.lastPhotoSaved = saved }
+            if let arr = obj["presets"] as? [[String: Any]], !arr.isEmpty {
+                self.presets = arr.map { MacroPreset.fromDict($0) }
+            }
+        }
+    }
+
+    private func handleDisconnect() {
+        connection?.cancel()
+        connection = nil
+        recvBuffer.removeAll()
+        DispatchQueue.main.async {
+            self.isConnected = false
+            self.macroRunning = false
+            self.statusText = "PCと再接続しています..."
+        }
+        guard !isStopped else { return }
+        queue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, !self.isStopped, self.connection == nil else { return }
+            if let ep = self.lastEndpoint {
+                self.connect(to: ep)
+            } else {
+                self.startBrowser()
+            }
+        }
+    }
+}

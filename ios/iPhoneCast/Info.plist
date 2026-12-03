@@ -2,10 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ja</string>
 	<key>CFBundleDisplayName</key>
-	<string>iPhoneCast</string>
+	<string>自作アプリ</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -20,16 +22,19 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>CADisableMinimumFrameDurationOnPhone</key>
-	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_iphonecast._tcp</string>
+		<string>_iphonecast-ctrl._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>カメラで撮影した写真をPCへ即共有またはiPhone本体に保存するために使用します。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>同じWi-Fi上にあるWindows PCのiPhoneCastレシーバーを自動検出して60fps画面共有を行うために使用します。</string>
+	<string>同じWi-Fi上にあるWindows PCと画面共有・PC遠隔操作・マクロ制御・写真送信を行うために使用します。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>撮影した写真をiPhoneの写真アプリに保存するために使用します。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

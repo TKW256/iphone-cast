@@ -62,7 +62,6 @@ final class PCBrowserModel: ObservableObject {
 struct BroadcastPickerView: UIViewRepresentable {
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 88, height: 88))
-        // Compute dynamically so Sideloadly / AltStore bundle ID rewriting never breaks it!
         if let appBundleID = Bundle.main.bundleIdentifier {
             picker.preferredExtension = appBundleID + ".BroadcastUpload"
         }
@@ -81,11 +80,12 @@ struct BroadcastPickerView: UIViewRepresentable {
     func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
 }
 
-struct ContentView: View {
+struct CastTabView: View {
     @StateObject private var pcBrowser = PCBrowserModel()
+    @ObservedObject var remote: PCRemoteClient
 
     private var isPCFound: Bool {
-        !pcBrowser.discoveredHosts.isEmpty
+        !pcBrowser.discoveredHosts.isEmpty || remote.isConnected
     }
 
     var body: some View {
@@ -97,16 +97,16 @@ struct ContentView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 24) {
-                VStack(spacing: 6) {
-                    Text("iPhoneCast")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
+            VStack(spacing: 20) {
+                VStack(spacing: 5) {
+                    Text("自作アプリ")
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
-                    Text("ローカルWi-Fi 最大120fps 超低遅延ミラーリング")
-                        .font(.subheadline)
+                    Text("画面共有(最大120fps) / PC操作 / マクロ / 静音カメラ")
+                        .font(.caption)
                         .foregroundColor(.gray)
                 }
-                .padding(.top, 24)
+                .padding(.top, 18)
 
                 // PC discovery status card
                 HStack(spacing: 12) {
@@ -123,7 +123,10 @@ struct ContentView: View {
                             .lineLimit(2)
                     }
                     Spacer()
-                    Button(action: { pcBrowser.start() }) {
+                    Button(action: {
+                        pcBrowser.start()
+                        remote.reconnect()
+                    }) {
                         Image(systemName: "arrow.clockwise")
                             .foregroundColor(.white.opacity(0.85))
                             .padding(8)
@@ -139,7 +142,7 @@ struct ContentView: View {
                 Spacer()
 
                 // Big Broadcast Picker button
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     ZStack {
                         Circle()
                             .fill(
@@ -151,37 +154,76 @@ struct ContentView: View {
                                     endPoint: .bottomTrailing
                                 )
                             )
-                            .frame(width: 136, height: 136)
+                            .frame(width: 132, height: 132)
                             .shadow(color: (isPCFound ? Color.blue : Color.black).opacity(0.45), radius: 20, y: 8)
 
                         BroadcastPickerView()
-                            .frame(width: 88, height: 88)
+                            .frame(width: 86, height: 86)
                     }
 
-                    Text("上の丸ボタンをタップ →「ブロードキャストを開始」")
+                    Text("丸ボタンをタップ →「ブロードキャストを開始」")
                         .font(.footnote.weight(.semibold))
                         .foregroundColor(.white.opacity(0.9))
                 }
 
                 Spacer()
 
-                // Quick tips card
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("画質・FPS設定（最大120fps）はPC側ウィンドウからいつでも切替できます", systemImage: "slider.horizontal.3")
-                    Label("開始後はホームに戻ってゲームや他アプリをそのまま映せます", systemImage: "gamecontroller")
-                    Label("止めるときは画面左上の赤い時間表示をタップして停止", systemImage: "stop.circle")
+                    Label("画質・FPS設定（最大120fps）はPC側からいつでも切替できます", systemImage: "slider.horizontal.3")
+                    Label("下のタブから PC画面操作・連打/スライドマクロ・静音カメラ が使えます", systemImage: "rectangle.grid.2x2")
+                    Label("共有を止めるときは画面左上の赤い時間表示をタップ", systemImage: "stop.circle")
                 }
                 .font(.caption)
                 .foregroundColor(.gray)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(14)
                 .background(Color.white.opacity(0.05))
                 .cornerRadius(14)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 20)
+                .padding(.bottom, 16)
             }
         }
         .onAppear { pcBrowser.start() }
         .onDisappear { pcBrowser.stop() }
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var remote = PCRemoteClient()
+    @State private var selectedTab: Int = 0
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            CastTabView(remote: remote)
+                .tabItem {
+                    Image(systemName: "airplayvideo")
+                    Text("画面共有")
+                }
+                .tag(0)
+
+            PCControlTabView(remote: remote)
+                .tabItem {
+                    Image(systemName: "desktopcomputer")
+                    Text("PC操作")
+                }
+                .tag(1)
+
+            MacroTabView(remote: remote)
+                .tabItem {
+                    Image(systemName: "bolt.fill")
+                    Text("マクロ")
+                }
+                .tag(2)
+
+            CameraTabView(remote: remote)
+                .tabItem {
+                    Image(systemName: "camera.fill")
+                    Text("カメラ")
+                }
+                .tag(3)
+        }
+        .accentColor(Color(red: 0.30, green: 0.65, blue: 1.0))
+        .onAppear { remote.start() }
+        .onDisappear { remote.stop() }
     }
 }

@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 screenshots/
+photos/
+macros.json
 build/
 dist/
 *.ipa
